@@ -19,6 +19,7 @@ from shipshape.analyzer import analyze_project
 from shipshape.checks import RULES, default_checks
 from shipshape.checks.base import plural
 from shipshape.cli_agent import agent_command, refuse_targets_inside
+from shipshape.cli_corpus import corpus_app
 from shipshape.evaluation import case_root, evaluate, load_corpus, load_manifest
 from shipshape.export import export, format_for_path
 from shipshape.fixes import FixResult, apply_fixes, fixable, project_zip
@@ -240,6 +241,7 @@ def fix(
 
 
 app.command("agent")(agent_command)
+app.add_typer(corpus_app, name="corpus")
 
 
 @app.command("map")

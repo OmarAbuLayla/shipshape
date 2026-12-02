@@ -37,3 +37,26 @@ shipshape eval engine/corpus/fixtures --manifest local/real_corpus.yaml   # both
 ```
 
 When you add a check, add a fixture that triggers it and make sure the clean project stays clean.
+
+## Larger corpus of pinned projects
+
+For measuring checks on code they have never seen, `shipshape corpus` works on a manifest of real projects, each pinned to a commit (kept in `local/`, never committed):
+
+```yaml
+# local/corpus/manifest.yaml
+cache: ../../../corpus-cache          # where clones go, outside the repository
+projects:
+  - name: some-project
+    url: https://github.com/owner/some-project
+    commit: 0123456789abcdef0123456789abcdef01234567   # full hash
+    category: paper                   # paper | kaggle | student | ai | clean
+    licence: MIT
+    paths: [src]                      # optional: only these folders (plus top-level files)
+```
+
+```bash
+shipshape corpus fetch                 # every project at its pinned commit
+shipshape corpus fetch --only some-project
+```
+
+Only code and config files are checked out, so data files in a repository are never downloaded. Nothing in the fetched code is run: git hooks, LFS downloads and symlinks are off, and a folder that is not Shipshape's own clone is never overwritten.
