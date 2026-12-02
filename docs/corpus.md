@@ -60,3 +60,11 @@ shipshape corpus fetch --only some-project
 ```
 
 Only code and config files are checked out, so data files in a repository are never downloaded. Nothing in the fetched code is run: git hooks, LFS downloads and symlinks are off, and a folder that is not Shipshape's own clone is never overwritten.
+
+```bash
+shipshape corpus scan                  # no AI; reports and summary.json in results/<engine version>/
+shipshape corpus scan --label before   # name the run yourself
+shipshape corpus diff before after     # which checks and grades changed
+```
+
+The scan prints, per check, how many projects it fires in and how many places, split by category, then grades per category and the checks worth a look before labelling: ones that fire almost everywhere, ones that never fire, and ones that fire in a clean control. Since only code and config files are fetched, `security.env-file-not-ignored` cannot fire on the corpus.
