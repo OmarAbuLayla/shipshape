@@ -55,11 +55,13 @@ Any client that can start a local stdio MCP server gets the `scan`, `verify_fix`
   "mcpServers": {
     "shipshape": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/OmarAbuLayla/shipshape@v0.8.1#subdirectory=engine", "shipshape-mcp"]
+      "args": ["--from", "git+https://github.com/OmarAbuLayla/shipshape@v0.9.0#subdirectory=engine", "shipshape-mcp"]
     }
   }
 }
 ```
+
+For a quick rescan after a fix, `scan` takes `check_ids` and `paths` to show only some findings (the grade stays whole-project) and `compact` for one line per place. Each place has a stable ID such as `#61a3ae23c0`; pass IDs to `verify_fix` as `location_ids` to fix exactly those places.
 
 With the conda environment installed, `"command": "shipshape-mcp"` works too. Other clients get the tools, not the Claude Code skills; so far Shipshape has been tested in Claude Code only.
 

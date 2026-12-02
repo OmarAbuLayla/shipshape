@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "shipshape"
-version = "0.1.0"
+version = "0.9.0"
 description = "Static analysis engine that finds what an engineer would object to in a vibe-coded Python project."
 readme = "README.md"
 license = { text = "MIT" }

@@ -22,7 +22,7 @@ shipshape eval corpus/fixtures --strict        # precision/recall against labell
 | | `correctness.missing-eval-mode` | `torch.no_grad()` evaluation in a file that trains but never switches to evaluation mode (`.eval()` or `.train(False)`), so dropout and batch norm stay in training mode |
 | | `correctness.test-set-selection` | Test-named data used to choose the model: as an eval set or for early stopping, or scored in a loop where that score is compared with a `best...` value |
 | | `correctness.silent-data-skip` | Loops that skip a missing file or folder without a word (`if not exists: continue`, `except FileNotFoundError: continue`); folder-listing filters and commented lines are left out |
-| | `correctness.array-none-comparison` | `== None` / `!= None` on a name that clearly holds a pandas or numpy object (assigned from `pd.`/`np.`, used with DataFrame methods, or merged): it crashes in an `if` |
+| | `correctness.array-none-comparison` | `== None` / `!= None` on a name that clearly holds a pandas or numpy object (assigned from `pd.`/`np.`, used with DataFrame methods, or merged; numpy random calls without `size` are numbers, not arrays): it crashes in an `if` |
 | Structure | `structure.oversized-file` | Files with 400+ (minor) or 700+ (major) lines of code |
 | | `structure.complex-function` | Cyclomatic complexity of 15 or more (radon) |
 | | `structure.duplicated-package` | The same package copied into several folders: same-named packages by file names, renamed copies (`data` / `data_old`) by content |
