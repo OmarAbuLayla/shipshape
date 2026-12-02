@@ -66,11 +66,30 @@ def apply_edits(project: Project, context: FindingContext, edits: list[Edit]) ->
         if not search.strip():
             raise FixRejectedError(f"edit {number} has an empty search text")
         count = current.count(search)
-        if count != 1:
-            where = "does not appear" if count == 0 else f"appears {count} times"
-            raise FixRejectedError(f"edit {number}: the search text {where} in {edit.path}")
+        if count == 0:
+            raise FixRejectedError(
+                f"edit {number}: the search text does not appear in {edit.path}. Copy it exactly "
+                f"from the file as it is now (spaces and line breaks count), or read the file "
+                f"again if an earlier edit changed it"
+            )
+        if count > 1:
+            lines = ", ".join(str(n) for n in _occurrence_lines(current, search)[:8])
+            raise FixRejectedError(
+                f"edit {number}: the search text appears {count} times in {edit.path} (lines "
+                f"{lines}). Include more surrounding lines so it matches only once"
+            )
         texts[edit.path] = current.replace(search, replacement, 1)
     return texts
+
+
+def _occurrence_lines(text: str, search: str) -> list[int]:
+    """1-based line numbers where each occurrence of ``search`` starts."""
+    lines: list[int] = []
+    start = text.find(search)
+    while start != -1:
+        lines.append(text.count("\n", 0, start) + 1)
+        start = text.find(search, start + 1)
+    return lines
 
 
 def _parses(text: str) -> str | None:
@@ -212,11 +231,18 @@ def validate_fix(
         raise FixRejectedError(
             f"the problem is still reported at the places you named: {', '.join(remaining)}"
         )
+    if before[finding.check_id] == 0:
+        shown = ", ".join(_where(loc) for loc in finding.locations[:3])
+        raise FixRejectedError(
+            f"{finding.check_id} has no findings in the files you edited "
+            f"({', '.join(sorted(touched))}). It is reported at {shown}: edit that file"
+        )
     # Also by count: an edit that only rewrites a named line keeps the problem under a new id.
     if before[finding.check_id] - after[finding.check_id] < targeted:
         raise FixRejectedError(
             f"the problem is still reported in the edited code ({finding.check_id}: "
-            f"{before[finding.check_id]} before, {after[finding.check_id]} after)"
+            f"{before[finding.check_id]} before, {after[finding.check_id]} after). Fix every "
+            f"place in the files you edit, or name the places you fixed with location_ids"
         )
     new_problems = [
         f"{check_id} ({before[check_id]} -> {count})"

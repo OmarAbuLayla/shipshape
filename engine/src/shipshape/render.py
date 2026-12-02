@@ -11,10 +11,10 @@ from rich.text import Text
 from shipshape.evaluation import EvalResult
 from shipshape.export import (
     GOOD_HEADING,
-    SKIPPED_HEADING,
-    SKIPPED_NOTE,
+    LIMITS_HEADING,
+    LIMITS_NOTE,
     describe_exclusions,
-    describe_skipped,
+    describe_limits,
     describe_strengths,
 )
 from shipshape.models import (
@@ -28,7 +28,7 @@ from shipshape.models import (
     Report,
     Severity,
 )
-from shipshape.scoring import NOT_GRADED, not_graded_reason
+from shipshape.scoring import NOT_GRADED, not_graded_reason, version_text
 
 SEVERITY_STYLE: dict[Severity, str] = {
     Severity.CRITICAL: "bold red",
@@ -71,7 +71,10 @@ def render_report(report: Report, console: Console) -> None:
         scorecard.add_row(dimension.value.capitalize(), _score_bar(score), f"{score:>3}")
     console.print(scorecard)
     if report.grade:
-        console.print(f"\nOverall grade: [bold]{report.grade}[/]  [grey58](rough guide)[/]\n")
+        versions = version_text(report.engine_version, report.scoring_version)
+        console.print(
+            f"\nOverall grade: [bold]{report.grade}[/]  [grey58](rough guide; {versions})[/]\n"
+        )
     else:
         reason = not_graded_reason(len(report.skipped))
         console.print(f"\nOverall grade: [bold]{NOT_GRADED}[/]  [grey58]({reason})[/]\n")
@@ -81,10 +84,10 @@ def render_report(report: Report, console: Console) -> None:
         for line in excluded:
             console.print(f"  - {line.replace('`', '')}", highlight=False, markup=False)
         console.print()
-    skipped = describe_skipped(report)
-    if skipped:
-        console.print(f"[bold yellow]{SKIPPED_HEADING}[/]: {SKIPPED_NOTE}:")
-        for line in skipped:
+    limits = describe_limits(report)
+    if limits:
+        console.print(f"[bold yellow]{LIMITS_HEADING}[/] ({LIMITS_NOTE}):")
+        for line in limits:
             console.print(f"  - {line.replace('`', '')}", highlight=False, markup=False)
         console.print()
     good = describe_strengths(report)

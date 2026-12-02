@@ -16,11 +16,15 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from shipshape.analyzer import analyze_project
+from shipshape.checks import default_checks
+from shipshape.checks.base import plural
+from shipshape.checks.ruff import RULES
 from shipshape.export import (
     GOOD_HEADING,
-    SKIPPED_NOTE,
+    LIMITS_HEADING,
+    LIMITS_NOTE,
     describe_exclusions,
-    describe_skipped,
+    describe_limits,
     describe_strengths,
     format_location,
 )
@@ -29,7 +33,7 @@ from shipshape.llm.context import FindingContext, Redactions
 from shipshape.llm.validate import FixRejectedError, ValidatedFix, validate_fix
 from shipshape.models import Dimension, Edit, Finding, Location, Report, Severity
 from shipshape.project import Project
-from shipshape.scoring import GRADES, NOT_GRADED, PENALTY, not_graded_reason
+from shipshape.scoring import GRADES, NOT_GRADED, PENALTY, not_graded_reason, version_text
 from shipshape.viewer import render_map_html
 
 DEFAULT_MAX_FINDINGS = 50
@@ -110,37 +114,108 @@ def _score_lines(report: Report) -> list[str]:
     return lines
 
 
-def report_text(report: Report, max_findings: int = DEFAULT_MAX_FINDINGS) -> str:
-    """A compact, plain-text report for an assistant to read and explain."""
-    s = report.stats
+def _inside(path: str, wanted: str) -> bool:
+    wanted = wanted.replace("\\", "/").strip("/")
+    return wanted in ("", ".") or path == wanted or path.startswith(wanted + "/")
+
+
+def filter_findings(
+    findings: Sequence[Finding], check_ids: Sequence[str] = (), paths: Sequence[str] = ()
+) -> list[Finding]:
+    """Findings of ``check_ids`` (all if empty), keeping only places under ``paths`` (all if
+    empty). A finding with no place left is dropped."""
+    shown: list[Finding] = []
+    for finding in findings:
+        if check_ids and finding.check_id not in check_ids:
+            continue
+        if paths:
+            kept = [loc for loc in finding.locations if any(_inside(loc.path, p) for p in paths)]
+            if not kept:
+                continue
+            finding = finding.model_copy(update={"locations": kept})
+        shown.append(finding)
+    return shown
+
+
+def _check_known(check_ids: Sequence[str]) -> None:
+    known = {check.id for check in default_checks()} | {rule.check_id for rule in RULES.values()}
+    unknown = [c for c in check_ids if c not in known]
+    if unknown:
+        raise AssistError(
+            f"Unknown check id(s): {', '.join(unknown)}. Use the ids shown in brackets after "
+            f"each finding's title in a full scan, such as repro.missing-seed."
+        )
+
+
+def _headline(report: Report) -> str:
     if report.grade:
-        headline = f"grade {report.grade} (rough guide)."
-    else:
-        reason = not_graded_reason(len(report.skipped))
-        headline = f"{NOT_GRADED}: {reason}."
+        return (
+            f"grade {report.grade} (rough guide; "
+            f"{version_text(report.engine_version, report.scoring_version)})."
+        )
+    return f"{NOT_GRADED}: {not_graded_reason(len(report.skipped))}."
+
+
+def _compact_lines(findings: Sequence[Finding]) -> list[str]:
+    """One line per place: ``path:line #id check-id [severity]``."""
+    return [
+        f"{located(loc)} {finding.check_id} [{finding.severity.value}]"
+        for finding in findings
+        for loc in finding.locations
+    ]
+
+
+def report_text(
+    report: Report,
+    max_findings: int = DEFAULT_MAX_FINDINGS,
+    check_ids: Sequence[str] = (),
+    paths: Sequence[str] = (),
+    compact: bool = False,
+) -> str:
+    """A plain-text report for an assistant to read and explain.
+
+    ``check_ids`` and ``paths`` only change which findings are shown; the grade and scores
+    are always for the whole project. ``compact`` lists one line per place instead.
+    """
+    s = report.stats
+    findings = filter_findings(report.findings, check_ids, paths)
     lines = [
-        f"Shipshape report for {report.project_name}: {headline}",
+        f"Shipshape report for {report.project_name}: {_headline(report)}",
         f"{s.python_files} Python files, {s.notebooks} notebooks, {s.lines_of_code} lines of "
         f"code, {len(report.findings)} findings.",
-        *_score_lines(report),
     ]
+    if check_ids or paths:
+        only = [f"checks {', '.join(check_ids)}"] if check_ids else []
+        only += [f"paths {', '.join(paths)}"] if paths else []
+        lines.append(
+            f"FILTERED: showing {plural(len(findings), 'finding')} for {' and '.join(only)}. "
+            f"The grade and scores are for the whole project."
+        )
+    if compact:
+        places = _compact_lines(findings)
+        lines += ["", *places] if places else ["", "No findings match."]
+        lines.append("Nothing in the project was executed.")
+        return "\n".join(lines)
+    lines += _score_lines(report)
     excluded = describe_exclusions(report.exclusions)
     if excluded:
         lines.append("Left out on the project's own request: " + " ".join(excluded))
-    skipped = describe_skipped(report)
-    if skipped:
-        lines.append(f"NOT ANALYSED. {SKIPPED_NOTE}: " + "; ".join(skipped))
+    limits = describe_limits(report)
+    if limits:
+        lines.append(f"{LIMITS_HEADING.upper()} ({LIMITS_NOTE}): " + " ".join(limits))
     good = describe_strengths(report, limit=None)
     if good:
         lines.append(f"{GOOD_HEADING} (tell the user): " + " ".join(good))
     lines.append("")
-    for number, finding in enumerate(report.findings[:max_findings], start=1):
+    for number, finding in enumerate(findings[:max_findings], start=1):
         lines += _finding_lines(number, finding)
-    hidden = len(report.findings) - max_findings
+    hidden = len(findings) - max_findings
     if hidden > 0:
         lines.append(f"... {hidden} more findings not shown (raise max_findings to see them).")
     if not report.findings:
         lines.append("No findings. This project is in good shape.")
+    elif not findings:
+        lines.append("No findings match the filter.")
     lines += [f"Note: {error}" for error in report.check_errors]
     lines += [
         "",
@@ -154,9 +229,17 @@ def report_text(report: Report, max_findings: int = DEFAULT_MAX_FINDINGS) -> str
     return "\n".join(lines)
 
 
-def scan(path: str, max_findings: int = DEFAULT_MAX_FINDINGS) -> str:
-    """Scan the project at ``path`` and return the report as text."""
-    return report_text(analyze_project(load_project(path)), max_findings)
+def scan(
+    path: str,
+    max_findings: int = DEFAULT_MAX_FINDINGS,
+    check_ids: Sequence[str] = (),
+    paths: Sequence[str] = (),
+    compact: bool = False,
+) -> str:
+    """Scan the project at ``path`` and return the report as text (see :func:`report_text`)."""
+    _check_known(check_ids)
+    report = analyze_project(load_project(path))
+    return report_text(report, max_findings, check_ids, paths, compact)
 
 
 def _context(

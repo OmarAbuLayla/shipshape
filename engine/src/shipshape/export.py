@@ -13,7 +13,7 @@ from collections import Counter
 from enum import StrEnum
 
 from shipshape.models import Dimension, Exclusions, Finding, Location, Report, Severity
-from shipshape.scoring import not_graded_reason
+from shipshape.scoring import not_graded_reason, version_text
 
 SEVERITY_HEADINGS = {
     Severity.CRITICAL: "Fix first (critical)",
@@ -73,11 +73,8 @@ def describe_strengths(report: Report, limit: int | None = 6) -> list[str]:
     return lines
 
 
-SKIPPED_HEADING = "Not analysed"
-SKIPPED_NOTE = (
-    "Shipshape could not read these files, so any problems in them are missing from the "
-    "findings and the scores"
-)
+LIMITS_HEADING = "What Shipshape couldn't check"
+LIMITS_NOTE = "problems there are missing from the findings and the scores"
 
 
 def describe_skipped(report: Report, limit: int = 20) -> list[str]:
@@ -85,6 +82,30 @@ def describe_skipped(report: Report, limit: int = 20) -> list[str]:
     lines = [f"`{s.path}`: {s.reason}" for s in report.skipped[:limit]]
     if len(report.skipped) > limit:
         lines.append(f"... and {len(report.skipped) - limit} more")
+    return lines
+
+
+def describe_limits(report: Report, limit: int = 20) -> list[str]:
+    """What this report could not look at, one line each; only lines that apply.
+
+    Files that could not be read, notebooks (checked as code only, not edited by fixes) and
+    imports that could not be matched to a file.
+    """
+    lines = [f"Not analysed: {line}" for line in describe_skipped(report, limit)]
+    notebooks = report.stats.notebooks
+    if notebooks:
+        noun = "notebook was" if notebooks == 1 else "notebooks were"
+        lines.append(
+            f"{notebooks} {noun} checked as code only: saved outputs and the order the cells "
+            f"were run in are not checked, and fixes don't edit notebooks yet."
+        )
+    unresolved = len(report.graph.unresolved_imports) if report.graph else 0
+    if unresolved:
+        noun = "import looks" if unresolved == 1 else "imports look"
+        lines.append(
+            f"{unresolved} {noun} local but match no file (dynamic imports or sys.path tricks), "
+            f"so checks that follow imports may miss what they load."
+        )
     return lines
 
 
@@ -158,7 +179,12 @@ def to_markdown(report: Report) -> str:
     lines = [
         f"# Shipshape report: {report.project_name}",
         "",
-        (f"Grade **{report.grade}** (rough guide)" if report.grade else "**Not graded**")
+        (
+            f"Grade **{report.grade}** (rough guide; "
+            f"{version_text(report.engine_version, report.scoring_version)})"
+            if report.grade
+            else "**Not graded**"
+        )
         + f" · {s.python_files} Python files, "
         f"{s.notebooks} notebooks, {s.lines_of_code:,} lines of code · "
         f"{len(report.findings)} findings",
@@ -181,10 +207,10 @@ def to_markdown(report: Report) -> str:
         lines += ["**Not included in the scores** (on this project's own request):", ""]
         lines += [f"- {line}" for line in excluded]
         lines.append("")
-    skipped = describe_skipped(report)
-    if skipped:
-        lines += [f"**{SKIPPED_HEADING}.** {SKIPPED_NOTE}:", ""]
-        lines += [f"- {line}" for line in skipped]
+    limits = describe_limits(report)
+    if limits:
+        lines += [f"**{LIMITS_HEADING}** ({LIMITS_NOTE}):", ""]
+        lines += [f"- {line}" for line in limits]
         lines.append("")
     good = describe_strengths(report)
     if good:

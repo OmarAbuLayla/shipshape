@@ -143,7 +143,7 @@ class ArrayNoneComparison(Check):
     title: ClassVar[str] = "`== None` on a DataFrame or array"
     severity: ClassVar[Severity] = Severity.MAJOR
     dimension: ClassVar[Dimension] = Dimension.CORRECTNESS
-    concept: ClassVar[str] = "Idiomatic Python"
+    concept: ClassVar[str] = "Comparing arrays with None"
 
     def run(self, project: Project) -> list[Finding]:
         """Flag ``== None`` / ``!= None`` on names that clearly hold pandas or numpy data."""

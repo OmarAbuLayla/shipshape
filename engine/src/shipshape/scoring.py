@@ -21,6 +21,9 @@ def dimension_scores(findings: Iterable[Finding]) -> dict[Dimension, int]:
     return scores
 
 
+# Goes up whenever penalties or grade limits change, so a grade change between versions
+# can be told apart from a change in the code.
+SCORING_VERSION = 1
 NOT_GRADED = "not graded"
 
 
@@ -32,6 +35,11 @@ def not_graded_reason(skipped: int) -> str:
             "(see the files that could not be read)"
         )
     return "no Python code was found, so there is nothing to grade"
+
+
+def version_text(engine_version: str, scoring_version: int) -> str:
+    """``engine 0.9.0, scoring 1``: which rules made a grade (scoring left out if unknown)."""
+    return f"engine {engine_version}" + (f", scoring {scoring_version}" if scoring_version else "")
 
 
 def grade_text(grade: str) -> str:

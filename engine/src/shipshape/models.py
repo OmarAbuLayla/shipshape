@@ -168,6 +168,7 @@ class Report(BaseModel):
     findings: list[Finding] = Field(default_factory=list)
     scores: dict[Dimension, int] = Field(default_factory=dict)
     grade: str = ""
+    scoring_version: int = 0  # 0: saved before the scoring version was recorded
     check_errors: list[str] = Field(
         default_factory=list, description="Checks that crashed; the rest of the report is valid."
     )

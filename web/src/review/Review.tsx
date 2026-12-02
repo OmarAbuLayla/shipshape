@@ -3,7 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 
 import { api } from "../lib/api";
 
-import { exclusionLines, formatWhen, plural, scoreColor } from "../lib/format";
+import { exclusionLines, formatWhen, limitLines, plural, scoreColor, versionText } from "../lib/format";
 import { absoluteLine, blockAtLine } from "../lib/blockModel";
 import { boxesForFinding, buildViewGraph, defaultExpanded, findingsOfBox } from "../lib/graphModel";
 import { DIMENSIONS, type Dimension, type Location, type Report, type ScanSummary } from "../lib/types";
@@ -149,6 +149,7 @@ export function Review({ report, scan }: { report: Report; scan: ScanSummary }) 
 
   const s = report.stats;
   const excluded = exclusionLines(report.exclusions);
+  const limits = limitLines(report);
   return (
     <div className="review">
       <header className="review-head">
@@ -157,7 +158,10 @@ export function Review({ report, scan }: { report: Report; scan: ScanSummary }) 
             <h1>{report.project_name}</h1>
             <div className="meta">
               {report.grade ? (
-                <span title="Overall grade (rough guide)">grade <b className="mono">{report.grade}</b></span>
+                <span title="Overall grade (rough guide). The version says which rules made it, so a grade change between versions can be explained.">
+                  grade <b className="mono">{report.grade}</b>{" "}
+                  <span className="faint">({versionText(report.engine_version, report.scoring_version)})</span>
+                </span>
               ) : (
                 <span title="No Python code could be analysed, so there is nothing to grade">not graded</span>
               )} ·{" "}
@@ -168,12 +172,11 @@ export function Review({ report, scan }: { report: Report; scan: ScanSummary }) 
               {excluded.length > 0 && (
                 <span title={excluded.join("\n")}> · some files and lines left out on request</span>
               )}
-              {(report.skipped?.length ?? 0) > 0 && (
-                <span
-                  className="skipped-note"
-                  title={(report.skipped ?? []).map((f) => `${f.path}: ${f.reason}`).join("\n")}
-                >
-                  {" "}· {plural(report.skipped?.length ?? 0, "file")} could not be analysed
+              {limits.length > 0 && (
+                <span className="skipped-note" title={`What Shipshape couldn't check:\n${limits.join("\n")}`}>
+                  {" "}· {(report.skipped?.length ?? 0) > 0
+                    ? `${plural(report.skipped?.length ?? 0, "file")} could not be analysed`
+                    : "what Shipshape couldn't check"}
                 </span>
               )}
             </div>

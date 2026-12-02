@@ -1,4 +1,4 @@
-import type { AgentStep, Exclusions, Location, Severity } from "./types";
+import type { AgentStep, Exclusions, Location, Report, Severity } from "./types";
 
 /** How an agent step is drawn: passed/rejected fixes, grey skips, dashed tool errors. */
 export function stepKind(step: Pick<AgentStep, "tool" | "ok" | "status">): string {
@@ -92,6 +92,31 @@ export function exclusionLines(ex: Exclusions | undefined): string[] {
     const total = [...inline.values()].reduce((a, b) => a + b, 0);
     const ids = [...inline.entries()].map(([id, n]) => `${id} (${n})`).join(", ");
     lines.push(`${plural(total, "place")} marked "# shipshape: ignore" in the code: ${ids}.`);
+  }
+  return lines;
+}
+
+/** "engine 0.9.0, scoring 1": which rules made a grade (scoring left out for old reports). */
+export function versionText(engine: string, scoring?: number): string {
+  return `engine ${engine}` + (scoring ? `, scoring ${scoring}` : "");
+}
+
+/** What a report could not look at, one line each (mirrors the engine's describe_limits). */
+export function limitLines(report: Pick<Report, "skipped" | "stats" | "graph">): string[] {
+  const lines = (report.skipped ?? []).map((f) => `Not analysed: ${f.path}: ${f.reason}`);
+  const notebooks = report.stats.notebooks;
+  if (notebooks) {
+    lines.push(
+      `${notebooks} ${notebooks === 1 ? "notebook was" : "notebooks were"} checked as code only: saved outputs ` +
+        "and the order the cells were run in are not checked, and fixes don't edit notebooks yet.",
+    );
+  }
+  const unresolved = report.graph?.unresolved_imports.length ?? 0;
+  if (unresolved) {
+    lines.push(
+      `${unresolved} ${unresolved === 1 ? "import looks" : "imports look"} local but match no file ` +
+        "(dynamic imports or sys.path tricks), so checks that follow imports may miss what they load.",
+    );
   }
   return lines;
 }

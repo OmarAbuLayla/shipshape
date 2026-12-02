@@ -199,6 +199,8 @@ export interface Report {
   findings: Finding[];
   scores: Partial<Record<Dimension, number>>;
   grade: string;
+  /** Which scoring rules made the grade. Missing or 0 in reports saved before schema 0.8. */
+  scoring_version?: number;
   check_errors: string[];
   graph: ProjectGraph | null;
   explain_stats: ExplainStats | null;

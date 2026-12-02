@@ -20,7 +20,7 @@ from shipshape.models import (
     SkippedFile,
 )
 from shipshape.project import Project, skipped_sources
-from shipshape.scoring import dimension_scores, overall_grade
+from shipshape.scoring import SCORING_VERSION, dimension_scores, overall_grade
 from shipshape.suppress import apply_suppressions
 
 
@@ -84,6 +84,7 @@ def analyze_project(
         # A grade needs code the checks could read: with nothing analysed, perfect scores
         # would mean nothing.
         grade=overall_grade(scores) if analysed_lines else "",
+        scoring_version=SCORING_VERSION,
         check_errors=errors,
         skipped=[SkippedFile(path=p, reason=r) for p, r in skipped_sources(project)],
         graph=graph,

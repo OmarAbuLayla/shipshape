@@ -75,6 +75,53 @@ def test_verify_rejects_broken_code_and_unknown_search(make_project: MakeProject
         assist.verify_edits(str(project.root), "lint.mutable-default", missing)
 
 
+def test_scan_filters_only_change_what_is_shown(make_project: MakeProject) -> None:
+    files = {"lib.py": LINT, "tools/paths.py": 'DATA = "/home/alice/data.csv"\n'}
+    root = str(make_project(files).root)
+    full = assist.scan(root)
+    grade = full.splitlines()[0]
+    assert "engine " in grade and "scoring 1" in grade
+
+    by_check = assist.scan(root, check_ids=["repro.hardcoded-path"])
+    assert by_check.splitlines()[0] == grade
+    assert "FILTERED: showing 1 finding" in by_check
+    assert "(repro.hardcoded-path)" in by_check and "(lint.mutable-default)" not in by_check
+
+    compact = assist.scan(root, paths=["tools"], compact=True)
+    places = [line for line in compact.splitlines() if line.startswith("tools/")]
+    assert len(places) == 1 and places[0].endswith("repro.hardcoded-path [major]")
+    assert "#" in places[0]
+    with pytest.raises(assist.AssistError, match="Unknown check id"):
+        assist.scan(root, check_ids=["repro.no-such-check"])
+
+
+def test_reports_say_what_could_not_be_checked(make_project: MakeProject) -> None:
+    from shipshape.analyzer import analyze_project
+    from shipshape.export import describe_limits, to_markdown
+
+    notebook = '{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}'
+    files = {"lib.py": LINT, "broken.py": "def (:\n", "explore.ipynb": notebook}
+    project = make_project(files)
+    limits = describe_limits(analyze_project(project))
+    assert limits[0].startswith("Not analysed: `broken.py`: does not parse")
+    assert "1 notebook was checked as code only" in limits[1]
+    assert len(limits) == 2
+    assert "**What Shipshape couldn't check**" in to_markdown(analyze_project(project))
+    assert "WHAT SHIPSHAPE COULDN'T CHECK" in assist.scan(str(project.root))
+
+
+def test_rejections_say_what_to_do_next(make_project: MakeProject) -> None:
+    project = make_project(
+        {"lib.py": LINT + "\n\n" + LINT.replace("collect", "gather"), "b.py": "X = 1\n"}
+    )
+    twice = [assist.ProposedEdit(path="lib.py", search="return bucket", replace="return 1")]
+    with pytest.raises(assist.FixRejectedError, match=r"2 times in lib.py \(lines 3, 8\)"):
+        assist.verify_edits(str(project.root), "lint.mutable-default", twice)
+    elsewhere = [assist.ProposedEdit(path="b.py", search="X = 1", replace="X = 2")]
+    with pytest.raises(assist.FixRejectedError, match=r"It is reported at lib.py:1"):
+        assist.verify_edits(str(project.root), "lint.mutable-default", elsewhere)
+
+
 def test_verify_asks_for_a_new_scan_when_the_finding_is_gone(make_project: MakeProject) -> None:
     project = make_project({"lib.py": FIXED})
     with pytest.raises(assist.AssistError, match="scan again"):

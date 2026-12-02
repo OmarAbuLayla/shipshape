@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatLocation, splitSteps, stepKind, worstSeverity } from "./format";
+import { formatLocation, limitLines, splitSteps, stepKind, versionText, worstSeverity } from "./format";
 import { boxesForFinding, buildViewGraph, defaultExpanded, findingsOfBox, folderId, groupId } from "./graphModel";
 import type { ReactElement } from "react";
 
@@ -249,5 +249,28 @@ describe("stepKind", () => {
   it("falls back to ok for runs saved before status existed", () => {
     expect(stepKind({ tool: "propose_fix", ok: false })).toBe("rejected");
     expect(stepKind({ tool: "list_findings", ok: true })).toBe("");
+  });
+});
+
+describe("versionText", () => {
+  it("names the engine and, when known, the scoring rules", () => {
+    expect(versionText("0.9.0", 1)).toBe("engine 0.9.0, scoring 1");
+    expect(versionText("0.7.0")).toBe("engine 0.7.0");
+  });
+});
+
+describe("limitLines", () => {
+  it("lists only what applies", () => {
+    const stats = { python_files: 1, notebooks: 0, lines_of_code: 10 };
+    expect(limitLines({ stats, graph: null, skipped: [] })).toEqual([]);
+    const lines = limitLines({
+      stats: { ...stats, notebooks: 2 },
+      graph: { nodes: [], edges: [], project_findings: [], unresolved_imports: ["helpers"] },
+      skipped: [{ path: "a.py", reason: "does not parse" }],
+    });
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toBe("Not analysed: a.py: does not parse");
+    expect(lines[1]).toContain("2 notebooks were checked as code only");
+    expect(lines[2]).toContain("1 import looks local");
   });
 });

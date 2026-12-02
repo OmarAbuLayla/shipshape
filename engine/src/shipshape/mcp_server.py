@@ -31,14 +31,23 @@ server = MCPServer(
 
 
 @server.tool(annotations=READ_ONLY, structured_output=False)
-def scan(path: str, max_findings: int = assist.DEFAULT_MAX_FINDINGS) -> str:
+def scan(
+    path: str,
+    max_findings: int = assist.DEFAULT_MAX_FINDINGS,
+    check_ids: list[str] | None = None,
+    paths: list[str] | None = None,
+    compact: bool = False,
+) -> str:
     """Scan a Python project folder (absolute path) and return its findings and grade.
 
     Findings are ordered most severe first. Each has a check id (needed for verify_fix),
-    locations as path:line, a message, and the lesson that teaches the concept.
+    locations as path:line #id, a message, and the lesson that teaches the concept. For a quick
+    rescan after a fix, pass ``check_ids`` and/or ``paths`` (relative files or folders) to show
+    only those findings and places, and ``compact=True`` for one line per place. Filters only
+    change what is shown: the grade and scores are always for the whole project.
     """
     try:
-        return assist.scan(path, max_findings)
+        return assist.scan(path, max_findings, check_ids or (), paths or (), compact)
     except assist.AssistError as exc:
         raise ToolError(str(exc)) from exc
 
