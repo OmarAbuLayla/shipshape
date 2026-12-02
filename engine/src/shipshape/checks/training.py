@@ -40,7 +40,10 @@ def _calls_named(node: ast.AST, *names: str) -> list[ast.Call]:
 
 
 class MissingZeroGrad(Check):
-    """A training loop that never clears gradients, so they accumulate across batches."""
+    """A training loop that never clears gradients, so they accumulate across batches.
+
+    Fix contract: ``zero_grad()`` is called inside the loop, in code that runs.
+    """
 
     id: ClassVar[str] = "correctness.missing-zero-grad"
     title: ClassVar[str] = "Gradients are never reset in the training loop"
@@ -95,7 +98,11 @@ def _no_grad_blocks(tree: ast.AST) -> list[ast.With | ast.AsyncWith]:
 
 
 class MissingEvalMode(Check):
-    """Training code that evaluates without ever switching the model to evaluation mode."""
+    """Training code that evaluates without ever switching the model to evaluation mode.
+
+    Fix contract: ``model.eval()`` (or ``train(False)``) before evaluating, in code that runs,
+    and ``model.train()`` before training again.
+    """
 
     id: ClassVar[str] = "correctness.missing-eval-mode"
     title: ClassVar[str] = "Evaluation runs with the model still in training mode"
@@ -154,6 +161,16 @@ def _best_comparisons(loop: ast.AST) -> list[ast.Compare]:
     ]
 
 
+def _best_updates(loop: ast.AST) -> list[ast.Call]:
+    """``best_acc = max(best_acc, acc)`` style calls: keeping the best without a comparison."""
+    return [
+        call
+        for call in calls(loop)
+        if last_name(call) in {"max", "min"}
+        and any(isinstance(n, ast.Name) and "best" in split_words(n.id) for n in ast.walk(call))
+    ]
+
+
 def _test_scored_names(loop: ast.AST) -> set[str]:
     """Names assigned in ``loop`` from a call on test-named data, e.g. ``acc = f(test_loader)``."""
     names: set[str] = set()
@@ -178,17 +195,26 @@ def _selection_sites(source: SourceFile) -> list[int]:
     ]
     for loop in (n for n in ast.walk(source.tree) if isinstance(n, LOOPS)):
         scored = _test_scored_names(loop)
-        for compare in _best_comparisons(loop):
+        for keeper in [*_best_comparisons(loop), *_best_updates(loop)]:
             uses_score = any(
-                isinstance(n, ast.Name) and n.id in scored for n in ast.walk(compare)
-            ) or any(isinstance(n, ast.Call) and _mentions_test(n) for n in ast.walk(compare))
+                isinstance(n, ast.Name) and n.id in scored for n in ast.walk(keeper)
+            ) or any(
+                isinstance(n, ast.Call) and n is not keeper and _mentions_test(n)
+                for n in ast.walk(keeper)
+            )
             if uses_score:
-                lines.append(compare.lineno)
+                lines.append(keeper.lineno)
     return sorted(set(lines))
 
 
 class TestSetSelection(Check):
-    """The test set is used for early stopping or for picking the best epoch or model."""
+    """The test set is used for early stopping or for picking the best epoch or model.
+
+    Fix contract: choose on a validation set and score the test set once, after choosing.
+    Keeping the best with ``max(best, test_score)`` instead of ``if score > best`` is the same
+    choice. Renaming the set is a valid fix only when it really is a validation set, which the
+    author has to judge.
+    """
 
     __test__ = False  # not a pytest test class, despite the name
 

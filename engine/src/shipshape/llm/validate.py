@@ -3,8 +3,10 @@
 Gates, in order:
 1. Every edit targets a Python file that was shown, and its search text appears exactly once.
 2. Every changed file still parses.
-3. The original finding is gone from the places that were targeted (the check is re-run).
-4. No other check reports more problems in the changed files than before.
+3. The edits are not cosmetic: not only comments, only renames, or code that never runs
+   (see ``gaming.py``).
+4. The original finding is gone from the places that were targeted (the check is re-run).
+5. No other check reports more problems in the changed files than before.
 
 Passing proves the fix is valid Python that removes the problem without adding detectable
 new ones. It does not prove the program behaves the same: Shipshape never runs code.
@@ -24,6 +26,7 @@ from shipshape.checks import Check, default_checks
 from shipshape.checks.ruff import RuffCheck, without_array_comparisons
 from shipshape.fingerprints import assign_ids
 from shipshape.llm.context import FindingContext
+from shipshape.llm.gaming import contract_reason, cosmetic_reason
 from shipshape.models import Edit, Finding, Location
 from shipshape.project import Project
 
@@ -175,6 +178,12 @@ def validate_fix(
         problem = _parses(text)
         if problem:
             raise FixRejectedError(f"{path} no longer parses after the edits ({problem})")
+    old_texts = {s.path: s.text for s in project.python_files if s.path in new_texts}
+    cosmetic = cosmetic_reason(finding.check_id, old_texts, new_texts) or contract_reason(
+        finding.check_id, old_texts, new_texts
+    )
+    if cosmetic:
+        raise FixRejectedError(cosmetic)
 
     touched = set(new_texts)
     checks = [c for c in default_checks() if not isinstance(c, RuffCheck)]

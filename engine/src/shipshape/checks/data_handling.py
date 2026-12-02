@@ -8,7 +8,7 @@ from typing import ClassVar
 
 from shipshape.astutil import calls, dotted_name, last_name
 from shipshape.checks.base import Check, plural
-from shipshape.checks.correctness import _is_silent
+from shipshape.checks.correctness import reports
 from shipshape.models import Dimension, Finding, Severity
 from shipshape.project import Project
 
@@ -103,7 +103,10 @@ def array_none_comparisons(tree: ast.Module) -> list[int]:
 
 
 class ArrayNoneComparison(Check):
-    """``df == None`` on a DataFrame or array: compares element-wise and then crashes."""
+    """``df == None`` on a DataFrame or array: compares element-wise and then crashes.
+
+    Fix contract: ``is None`` / ``is not None``. Renaming the variable does not count.
+    """
 
     id: ClassVar[str] = "correctness.array-none-comparison"
     title: ClassVar[str] = "`== None` on a DataFrame or array"
@@ -168,6 +171,16 @@ def _catches_missing_file(handler: ast.ExceptHandler) -> bool:
     return any(isinstance(n, ast.Name) and n.id in MISSING_FILE_ERRORS for n in names)
 
 
+def _skips_silently(body: list[ast.stmt]) -> bool:
+    """The block skips (``continue``, ``pass``, ``break``) without reporting or counting it.
+
+    Doing something else first (``x = 0``) is still a silent skip; logging the path, counting
+    it (``skipped += 1``) or collecting it (``missing.append(p)``) is not.
+    """
+    skips = any(isinstance(stmt, ast.Continue | ast.Pass | ast.Break) for stmt in body)
+    return skips and not reports(body)
+
+
 def silent_skip_sites(tree: ast.AST, text: str = "") -> list[int]:
     """Lines inside loops where a missing file or folder is skipped without a word.
 
@@ -184,10 +197,10 @@ def silent_skip_sites(tree: ast.AST, text: str = "") -> list[int]:
                 silent = (
                     _is_missing_file_test(node.test, over_listing)
                     and not node.orelse
-                    and _is_silent(node.body)
+                    and _skips_silently(node.body)
                 )
             elif isinstance(node, ast.ExceptHandler):
-                silent = _catches_missing_file(node) and _is_silent(node.body)
+                silent = _catches_missing_file(node) and _skips_silently(node.body)
             else:
                 continue
             explained = node.lineno <= len(source_lines) and "#" in source_lines[node.lineno - 1]
@@ -197,7 +210,11 @@ def silent_skip_sites(tree: ast.AST, text: str = "") -> list[int]:
 
 
 class SilentDataSkip(Check):
-    """Loops that quietly skip missing files or folders, so a wrong path shrinks the data."""
+    """Loops that quietly skip missing files or folders, so a wrong path shrinks the data.
+
+    Fix contract: the skip must be reported (logged, warned, printed), counted, collected, or
+    turned into an error. Doing something unrelated before ``continue`` still skips silently.
+    """
 
     id: ClassVar[str] = "correctness.silent-data-skip"
     title: ClassVar[str] = "Missing data is skipped without a word"

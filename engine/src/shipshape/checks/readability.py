@@ -8,7 +8,14 @@ import re
 import tokenize
 from typing import ClassVar
 
-from shipshape.astutil import calls, functions, has_main_guard, split_words, top_level_imports
+from shipshape.astutil import (
+    calls,
+    dotted_name,
+    functions,
+    has_main_guard,
+    split_words,
+    top_level_imports,
+)
 from shipshape.checks.base import Check, plural
 from shipshape.models import Dimension, Finding, Location, Severity
 from shipshape.project import Project, SourceFile
@@ -67,8 +74,36 @@ def is_library_module(source: SourceFile) -> bool:
     return not (has_main_guard(source.tree) or top_level_imports(source.tree) & CLI_LIBRARIES)
 
 
+PRINT_LIKE = frozenset({"builtins.print", "sys.stdout.write", "sys.stderr.write"})
+
+
+def print_calls(tree: ast.AST) -> list[ast.Call]:
+    """``print(...)``, prints under another name (``say = print``, ``from builtins import
+    print as say``) and direct writes to ``sys.stdout`` / ``sys.stderr``."""
+    names = {"print"}
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Name)
+            and node.value.id in names
+        ):
+            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        elif isinstance(node, ast.ImportFrom) and node.module == "builtins":
+            names.update(a.asname or a.name for a in node.names if a.name == "print")
+    return [
+        call
+        for call in calls(tree)
+        if (isinstance(call.func, ast.Name) and call.func.id in names)
+        or dotted_name(call.func) in PRINT_LIKE
+    ]
+
+
 class PrintDebugging(Check):
-    """``print`` calls inside modules that other code imports."""
+    """``print`` calls inside modules that other code imports.
+
+    Fix contract: the output goes through ``logging`` (or is removed). Calling print under
+    another name, or writing to ``sys.stdout`` directly, is still printing.
+    """
 
     id: ClassVar[str] = "readability.print-debugging"
     title: ClassVar[str] = "print() used instead of logging"
@@ -84,10 +119,9 @@ class PrintDebugging(Check):
             if not is_library_module(source):
                 continue
             assert source.tree is not None
-            for call in calls(source.tree):
-                if isinstance(call.func, ast.Name) and call.func.id == "print":
-                    locations.append(source.location(call.lineno))
-                    modules.add(source.path)
+            for call in print_calls(source.tree):
+                locations.append(source.location(call.lineno))
+                modules.add(source.path)
         if len(locations) < PRINT_THRESHOLD:
             return []
         message = (

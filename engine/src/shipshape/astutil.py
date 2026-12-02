@@ -41,6 +41,64 @@ def string_constants(tree: ast.AST) -> Iterator[ast.Constant]:
             yield node
 
 
+PATH_BUILDERS = frozenset(
+    {"join", "Path", "PurePath", "PurePosixPath", "PureWindowsPath", "PosixPath", "WindowsPath"}
+)
+
+
+def constant_text(node: ast.AST) -> str | None:
+    """The string an expression always evaluates to, if it is built only from literals.
+
+    Handles ``"a" + "b"``, ``os.path.join("C:/", "x")``, ``Path("C:/") / "x"`` and
+    ``"".join(["a", "b"])``, so a value split into pieces is seen as a whole.
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add | ast.Div):
+        left, right = constant_text(node.left), constant_text(node.right)
+        if left is None or right is None:
+            return None
+        if isinstance(node.op, ast.Add):
+            return left + right
+        return left.rstrip("/\\") + "/" + right.lstrip("/\\")
+    if isinstance(node, ast.Call) and not node.keywords:
+        name = node.func.attr if isinstance(node.func, ast.Attribute) else dotted_name(node.func)
+        separator = (
+            constant_text(node.func.value)
+            if isinstance(node.func, ast.Attribute) and name == "join"
+            else None
+        )
+        if separator is not None and len(node.args) == 1:  # "".join([...])
+            items = node.args[0]
+            if isinstance(items, ast.List | ast.Tuple):
+                parts = [constant_text(item) for item in items.elts]
+                if parts and all(p is not None for p in parts):
+                    return separator.join(p for p in parts if p is not None)
+            return None
+        if name in PATH_BUILDERS and node.args:
+            parts = [constant_text(arg) for arg in node.args]
+            if all(p is not None for p in parts):
+                pieces = [p for p in parts if p is not None]
+                return "/".join([pieces[0].rstrip("/\\"), *(p.strip("/\\") for p in pieces[1:])])
+    return None
+
+
+def built_strings(tree: ast.AST) -> Iterator[tuple[str, int]]:
+    """(value, line) of strings put together from several literals, outermost only.
+
+    Plain literals are left to :func:`string_constants`; this finds the values that only
+    exist once the pieces are joined.
+    """
+    inside: set[int] = set()
+    for node in ast.walk(tree):
+        if id(node) in inside or not isinstance(node, ast.BinOp | ast.Call):
+            continue
+        value = constant_text(node)
+        if value is not None:
+            inside.update(id(child) for child in ast.walk(node))
+            yield value, node.lineno
+
+
 def dotted_name(node: ast.expr) -> str:
     """Return ``a.b.c`` for names and attribute chains; calls resolve to their callee."""
     if isinstance(node, ast.Name):

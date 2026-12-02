@@ -6,7 +6,7 @@ import ast
 import re
 from typing import ClassVar
 
-from shipshape.astutil import calls, last_name, split_words
+from shipshape.astutil import calls, get_keyword, is_constant, last_name, split_words
 from shipshape.checks.base import Check, plural
 from shipshape.models import Dimension, Finding, Location, Severity
 from shipshape.project import Project, SourceFile
@@ -34,15 +34,6 @@ SAMPLE_SPLITTERS = frozenset(
         "StratifiedShuffleSplit",
         "RepeatedKFold",
         "RepeatedStratifiedKFold",
-    }
-)
-GROUP_SPLITTERS = frozenset(
-    {
-        "GroupKFold",
-        "GroupShuffleSplit",
-        "LeaveOneGroupOut",
-        "LeavePGroupsOut",
-        "StratifiedGroupKFold",
     }
 )
 _IDENTIFIER_LIKE = re.compile(r"[A-Za-z_][A-Za-z0-9_ ]{0,39}")
@@ -86,11 +77,19 @@ def group_mentions(tree: ast.AST) -> dict[str, int]:
     return seen
 
 
-def _uses_group_split(tree: ast.AST) -> bool:
-    return any(
-        last_name(call) in GROUP_SPLITTERS or any(kw.arg == "groups" for kw in call.keywords)
-        for call in calls(tree)
-    )
+def uses_group_split(tree: ast.AST) -> bool:
+    """True if groups are actually passed to a split, not only a group splitter created.
+
+    Counts ``groups=`` with a real value, and ``.split(X, y, groups)`` with the groups as the
+    third argument. Creating ``GroupKFold()`` without passing groups splits nothing by group.
+    """
+    for call in calls(tree):
+        groups = get_keyword(call, "groups")
+        if groups is not None and not is_constant(groups.value, None):
+            return True
+        if last_name(call) == "split" and len(call.args) >= 3:
+            return True
+    return False
 
 
 def _is_modulo_filter(node: ast.expr) -> bool:
@@ -184,7 +183,12 @@ def sample_split_sites(tree: ast.AST) -> list[int]:
 
 
 class GroupedSplitLeakage(Check):
-    """Sample-wise splits in code that also tracks subjects, patients, papers and similar."""
+    """Sample-wise splits in code that also tracks subjects, patients, papers and similar.
+
+    Fix contract: the split must pass the groups (``groups=`` or ``.split(X, y, groups)``);
+    creating a group splitter that is never given the groups, or renaming the subject
+    variable, does not count.
+    """
 
     id: ClassVar[str] = "correctness.grouped-split-leakage"
     title: ClassVar[str] = "Test data may share subjects with training data"
@@ -199,7 +203,7 @@ class GroupedSplitLeakage(Check):
     def _check(self, source: SourceFile) -> Finding | None:
         assert source.tree is not None
         sites = sample_split_sites(source.tree)
-        if not sites or _uses_group_split(source.tree):
+        if not sites or uses_group_split(source.tree):
             return None
         mentions = group_mentions(source.tree)
         if not mentions:
@@ -221,16 +225,52 @@ class GroupedSplitLeakage(Check):
         )
 
 
-def _is_silent(body: list[ast.stmt]) -> bool:
-    return all(
-        isinstance(stmt, ast.Pass | ast.Continue)
-        or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
-        for stmt in body
-    )
+# Calls that tell someone what happened, stop the program, or keep count of it.
+REPORTING_CALLS = frozenset(
+    {
+        "print",
+        "print_exc",
+        "warn",
+        "debug",
+        "info",
+        "warning",
+        "error",
+        "exception",
+        "critical",
+        "log",
+        "append",
+        "add",
+        "extend",
+        "exit",
+        "abort",
+    }
+)
+
+
+def reports(body: list[ast.stmt], caught: str | None = None) -> bool:
+    """True if ``body`` raises, reports, counts, stops, or uses the caught exception ``caught``.
+
+    Assigning a default value (``x = None``) or returning one is none of these: the error is
+    still gone without a trace.
+    """
+    for node in ast.walk(ast.Module(body=body, type_ignores=[])):
+        if isinstance(node, ast.Raise | ast.AugAssign):
+            return True
+        if isinstance(node, ast.Call) and last_name(node) in REPORTING_CALLS:
+            return True
+        if caught and isinstance(node, ast.Name) and node.id == caught:
+            return True
+    return False
 
 
 class SwallowedException(Check):
-    """``except:`` or ``except Exception: pass`` that hides every error."""
+    """``except:``, or ``except Exception:`` that hides every error.
+
+    Fix contract: a broad handler must raise, report (log, warn, print), count, stop, or use
+    the caught exception; better, it catches the specific exception expected. Replacing
+    ``pass`` with a default value (``x = None``) still hides the error, so it does not count.
+    A bare ``except:`` is always reported: it also catches Ctrl+C.
+    """
 
     id: ClassVar[str] = "correctness.swallowed-exception"
     title: ClassVar[str] = "Errors are silently swallowed"
@@ -239,7 +279,7 @@ class SwallowedException(Check):
     concept: ClassVar[str] = "Handling errors on purpose"
 
     def run(self, project: Project) -> list[Finding]:
-        """Collect bare excepts and broad excepts whose body does nothing.
+        """Collect bare excepts and broad excepts that neither report nor re-raise.
 
         A handler whose ``except`` line carries a comment is treated as deliberate: the
         author has explained why ignoring the error is safe, which is what we teach.
@@ -257,13 +297,14 @@ class SwallowedException(Check):
                     isinstance(node.type, ast.Name)
                     and node.type.id in {"Exception", "BaseException"}
                 )
-                if broad and (node.type is None or _is_silent(node.body)):
+                if broad and (node.type is None or not reports(node.body, node.name)):
                     locations.append(source.location(node.lineno))
         if not locations:
             return []
         message = (
-            f"In {plural(len(locations), 'place')}, every exception is caught and then ignored, "
-            f"or a bare `except:` catches even Ctrl+C. Errors disappear silently, so a "
+            f"In {plural(len(locations), 'place')}, every exception is caught and then ignored "
+            f"(or replaced by a default value), or a bare `except:` catches even Ctrl+C. Errors "
+            f"disappear silently, so a "
             f"broken run can look like a successful one. Catch the specific exception you "
             f"expect, and log or re-raise everything else."
         )

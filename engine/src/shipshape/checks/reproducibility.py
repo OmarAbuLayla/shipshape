@@ -10,6 +10,7 @@ from pathlib import PurePosixPath
 from typing import ClassVar
 
 from shipshape.astutil import (
+    built_strings,
     call_name,
     calls,
     get_keyword,
@@ -81,16 +82,31 @@ def _is_machine_path(value: str) -> bool:
 
 
 def absolute_paths(tree: ast.AST) -> list[tuple[str, int]]:
-    """(value, line) of every string literal that looks like a machine-specific absolute path."""
-    return [
+    """(value, line) of every string that looks like a machine-specific absolute path.
+
+    Literals count, and so do paths put together from literals (``"C:/" + "Users/me"``,
+    ``os.path.join("C:/", "Users")``), so splitting a path into pieces does not hide it.
+    """
+    found = [
         (str(node.value), node.lineno)
         for node in string_constants(tree)
         if _is_machine_path(str(node.value))
     ]
+    lines = {line for _, line in found}
+    found += [
+        (value, line)
+        for value, line in built_strings(tree)
+        if line not in lines and _is_machine_path(value)
+    ]
+    return sorted(found, key=lambda hit: hit[1])
 
 
 class HardcodedPath(Check):
-    """Absolute paths that only exist on the author's machine."""
+    """Absolute paths that only exist on the author's machine.
+
+    Fix contract: the path comes from configuration (an argument, an environment variable, a
+    config file) or is relative to the project. Splitting it into pieces does not count.
+    """
 
     id: ClassVar[str] = "repro.hardcoded-path"
     title: ClassVar[str] = "Hard-coded absolute paths"
@@ -255,7 +271,12 @@ def _first_torch_layer(tree: ast.AST) -> ast.Call | None:
 
 
 class MissingSeed(Check):
-    """Randomness everywhere, no seed anywhere."""
+    """Randomness everywhere, no seed anywhere.
+
+    Fix contract: a global seed (``random.seed``, ``np.random.seed``, ``torch.manual_seed``)
+    in code that runs, or a seed passed to each random call. A seed inside ``if False:`` does
+    not count.
+    """
 
     id: ClassVar[str] = "repro.missing-seed"
     title: ClassVar[str] = "Random results with no seed"

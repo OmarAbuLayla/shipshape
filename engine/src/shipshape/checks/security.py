@@ -9,7 +9,7 @@ import subprocess
 from pathlib import PurePosixPath
 from typing import ClassVar
 
-from shipshape.astutil import split_words, string_constants
+from shipshape.astutil import built_strings, constant_text, split_words, string_constants
 from shipshape.checks.base import Check, plural
 from shipshape.models import Dimension, Finding, Location, Severity
 from shipshape.project import Project, SourceFile
@@ -146,8 +146,49 @@ def _named_values(tree: ast.AST) -> list[tuple[str, ast.Constant]]:
     return pairs
 
 
+def _built_named_values(tree: ast.AST) -> list[tuple[str, str, ast.expr]]:
+    """(name, value, expression) for credential-named values put together from literals."""
+    found: list[tuple[str, str, ast.expr]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            pairs = [
+                (t.id if isinstance(t, ast.Name) else getattr(t, "attr", ""), node.value)
+                for t in targets
+            ]
+        elif isinstance(node, ast.keyword) and node.arg:
+            pairs = [(node.arg, node.value)]
+        else:
+            continue
+        for name, value in pairs:
+            if isinstance(value, ast.Constant):
+                continue  # plain literals are handled by _named_values
+            text = constant_text(value)
+            if text is not None:
+                found.append((name, text, value))
+    return found
+
+
+def _built_secret_sites(tree: ast.AST) -> list[tuple[int, str, ast.expr | None]]:
+    """(line, value, expression) of credentials that only appear once literals are joined."""
+    sites: list[tuple[int, str, ast.expr | None]] = [
+        (value.lineno, text, value)
+        for name, text, value in _built_named_values(tree)
+        if _looks_like_secret_name(name) and _looks_like_secret_value(text)
+    ]
+    for text, line in built_strings(tree):
+        match = VENDOR_KEY.search(text)
+        if match:
+            sites.append((line, match.group(0), None))
+    return sites
+
+
 class HardcodedSecret(Check):
-    """API keys, tokens and passwords written directly into source code."""
+    """API keys, tokens and passwords written directly into source code.
+
+    Fix contract: the value is read at run time (environment variable, git-ignored file,
+    secret store). Splitting it into pieces that are joined again does not count.
+    """
 
     id: ClassVar[str] = "security.hardcoded-secret"
     title: ClassVar[str] = "Credentials written into the code"
@@ -171,6 +212,8 @@ class HardcodedSecret(Check):
                 match = VENDOR_KEY.search(str(node.value))
                 if match:
                     hits[(source.path, node.lineno)] = match.group(0)
+            for line, value, _ in _built_secret_sites(source.tree):
+                hits.setdefault((source.path, line), value)
         if not hits:
             return []
         by_path = {s.path: s for s in project.sources}
@@ -221,4 +264,13 @@ def secret_values(tree: ast.AST) -> set[str]:
     }
     for node in string_constants(tree):
         values.update(match.group(0) for match in VENDOR_KEY.finditer(str(node.value)))
+    # A credential built from pieces: hide every piece, since only the pieces are in the text.
+    for _, value, expression in _built_secret_sites(tree):
+        values.add(value)
+        if expression is not None:
+            values.update(
+                str(piece.value)
+                for piece in string_constants(expression)
+                if len(str(piece.value)) >= 4
+            )
     return values
