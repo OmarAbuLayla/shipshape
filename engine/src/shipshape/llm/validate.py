@@ -22,8 +22,9 @@ from pathlib import Path
 
 from shipshape.checks import Check, default_checks
 from shipshape.checks.ruff import RuffCheck, without_array_comparisons
+from shipshape.fingerprints import assign_ids
 from shipshape.llm.context import FindingContext
-from shipshape.models import Edit, Finding
+from shipshape.models import Edit, Finding, Location
 from shipshape.project import Project
 
 # Project-wide checks that count modules above a size threshold: a fix that adds a few lines
@@ -79,12 +80,23 @@ def _parses(text: str) -> str | None:
     return None
 
 
-def _counts(project: Project, paths: set[str], checks: list[Check]) -> Counter[str]:
-    """Locations per check id inside ``paths``. Ruff only looks at those files."""
+def _counts(
+    project: Project,
+    paths: set[str],
+    checks: list[Check],
+    found: list[Finding] | None = None,
+) -> Counter[str]:
+    """Locations per check id inside ``paths``. Ruff only looks at those files.
+
+    If ``found`` is given, every finding seen is appended to it (with the stable ids of its
+    locations), so a caller can tell which places are still reported.
+    """
     counts: Counter[str] = Counter()
     for check in checks:
         for finding in check.run(project):
             counts[finding.check_id] += sum(loc.path in paths for loc in finding.locations)
+            if found is not None:
+                found.append(finding)
     with tempfile.TemporaryDirectory(prefix="shipshape-fix-") as tmp:
         root = Path(tmp)
         by_path = {s.path: s.text for s in project.sources}
@@ -96,6 +108,10 @@ def _counts(project: Project, paths: set[str], checks: list[Check]) -> Counter[s
         # Same rules as a full scan: `== None` on a DataFrame counts as the correctness finding.
         for finding in without_array_comparisons(isolated, project):
             counts[finding.check_id] += sum(loc.path in paths for loc in finding.locations)
+            if found is not None:
+                found.append(finding)
+    if found is not None:
+        assign_ids(project, found)
     return counts
 
 
@@ -107,17 +123,50 @@ def _counts_from(findings: Sequence[Finding], paths: set[str]) -> Counter[str]:
     return counts
 
 
+def _where(location: Location) -> str:
+    line = f":{location.start_line}" if location.start_line is not None else ""
+    cell = f" [code cell {location.cell}]" if location.cell is not None else ""
+    return f"{location.path}{cell}{line}"
+
+
+def _targets(finding: Finding, location_ids: Sequence[str], touched: set[str]) -> dict[str, str]:
+    """The named places of ``finding`` as {id: "path:line"}; every one must be in an edited file.
+
+    Unknown ids are the caller's job to catch (they need the whole report to explain); here an
+    id that is not one of this finding's places, or lies in a file the edits leave alone, is a
+    rejected fix.
+    """
+    places = {loc.id: loc for loc in finding.locations if loc.id}
+    targets: dict[str, str] = {}
+    for location_id in dict.fromkeys(location_ids):
+        location = places.get(location_id)
+        if location is None:
+            raise FixRejectedError(f"#{location_id} is not one of the places of {finding.check_id}")
+        if location.path not in touched:
+            raise FixRejectedError(
+                f"#{location_id} is in {_where(location)}, but the edits do not change "
+                f"{location.path}"
+            )
+        targets[location_id] = _where(location)
+    return targets
+
+
 def validate_fix(
     project: Project,
     context: FindingContext,
     finding: Finding,
     edits: list[Edit],
     before_findings: Sequence[Finding] | None = None,
+    location_ids: Sequence[str] = (),
 ) -> ValidatedFix:
     """Run all gates; raise :class:`FixRejectedError` with a reason on the first failure.
 
     ``before_findings`` are the raw findings (before suppression) of ``project`` as it is now,
     if the caller already has them; then the checks only run once, on the edited copy.
+
+    ``location_ids`` names the places the fix is meant for (stable ids from the report). Then
+    exactly those places must be gone afterwards, on top of the count gate; without them, the
+    count gate uses every shown place in the edited files.
     """
     if not edits:
         raise FixRejectedError("no edits were proposed")
@@ -134,9 +183,27 @@ def validate_fix(
         if before_findings is not None
         else _counts(project, touched, checks)
     )
-    after = _counts(project.with_texts(new_texts), touched, checks)
+    after_findings: list[Finding] = []
+    after = _counts(project.with_texts(new_texts), touched, checks, after_findings)
 
-    targeted = sum(path in touched for path, _ in context.sent_locations) or 1
+    if location_ids:
+        targets = _targets(finding, location_ids, touched)
+        targeted = len(targets)
+    else:
+        targets = {}
+        targeted = sum(path in touched for path, _ in context.sent_locations) or 1
+    remaining = [
+        f"{targets[loc.id]} #{loc.id}"
+        for found in after_findings
+        if found.check_id == finding.check_id
+        for loc in found.locations
+        if loc.id in targets
+    ]
+    if remaining:
+        raise FixRejectedError(
+            f"the problem is still reported at the places you named: {', '.join(remaining)}"
+        )
+    # Also by count: an edit that only rewrites a named line keeps the problem under a new id.
     if before[finding.check_id] - after[finding.check_id] < targeted:
         raise FixRejectedError(
             f"the problem is still reported in the edited code ({finding.check_id}: "

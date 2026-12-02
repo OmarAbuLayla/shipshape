@@ -10,7 +10,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
-SCHEMA_VERSION = "0.7"
+SCHEMA_VERSION = "0.8"
 
 
 class Severity(StrEnum):
@@ -40,12 +40,16 @@ class Location(BaseModel):
 
     For notebooks, ``cell`` is the 1-based index among code cells and the line numbers are
     relative to that cell. A path of ``"."`` means the project as a whole.
+
+    ``id`` names this place independently of line numbers (see ``fingerprints.py``), so the
+    same problem keeps its id across scans while the code around it changes (schema 0.8+).
     """
 
     path: str
     start_line: int | None = Field(default=None, ge=1)
     end_line: int | None = Field(default=None, ge=1)
     cell: int | None = Field(default=None, ge=1)
+    id: str = Field(default="", description="Stable id of this place; empty in old reports.")
 
 
 class Finding(BaseModel):

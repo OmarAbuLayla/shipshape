@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import tempfile
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -27,7 +27,7 @@ from shipshape.export import (
 from shipshape.lessons import all_lessons, find_lesson
 from shipshape.llm.context import FindingContext, Redactions
 from shipshape.llm.validate import FixRejectedError, ValidatedFix, validate_fix
-from shipshape.models import Dimension, Edit, Finding, Report, Severity
+from shipshape.models import Dimension, Edit, Finding, Location, Report, Severity
 from shipshape.project import Project
 from shipshape.scoring import GRADES, PENALTY
 from shipshape.viewer import render_map_html
@@ -62,10 +62,16 @@ def load_project(path: str) -> Project:
     return Project.load(root)
 
 
+def _located(location: Location) -> str:
+    """``path:line #id``: where a place is, plus its stable id for verify_fix."""
+    text = format_location(location)
+    return f"{text} #{location.id}" if location.id else text
+
+
 def _finding_lines(number: int, finding: Finding) -> list[str]:
     lesson = find_lesson(finding.check_id)
     shown = finding.locations[:MAX_LOCATIONS_SHOWN]
-    where = ", ".join(format_location(loc) for loc in shown)
+    where = ", ".join(_located(loc) for loc in shown)
     if len(finding.locations) > len(shown):
         where += f" and {len(finding.locations) - len(shown)} more"
     lines = [
@@ -136,6 +142,8 @@ def report_text(report: Report, max_findings: int = DEFAULT_MAX_FINDINGS) -> str
         "Notebook locations read 'path [code cell N]:line': N counts code cells only, from 1 "
         "(Markdown cells are skipped), and the line is within that cell. verify_fix only "
         "handles .py files.",
+        "The '#id' after a place is its stable id: it stays the same when other code moves. "
+        "Pass ids to verify_fix as location_ids to fix exactly those places.",
         "Nothing in the project was executed.",
     ]
     return "\n".join(lines)
@@ -189,7 +197,7 @@ def _as_edit(project: Project, number: int, proposed: ProposedEdit) -> Edit:
 def _elsewhere(findings: list[Finding], touched: set[str]) -> str:
     """Where the problem is still reported outside the edited files, for the PASSED message."""
     places = [
-        format_location(loc)
+        _located(loc)
         for finding in findings
         for loc in finding.locations
         if loc.path not in touched
@@ -207,33 +215,53 @@ def check_edits(
     edits: list[ProposedEdit],
     redactions: Redactions | None = None,
     raw_findings: list[Finding] | None = None,
+    location_ids: Sequence[str] = (),
 ) -> tuple[ValidatedFix, str]:
     """Run the fix gates on ``edits`` for ``check_id`` in ``report``; nothing is written.
 
-    Returns the validated fix and a note on places still reported in untouched files.
-    Raises :class:`AssistError` for unusable requests and :class:`FixRejectedError` when a
-    gate fails.
+    ``location_ids`` optionally names the places the fix is for (ids as shown after ``#`` in
+    the report); then exactly those must be gone. Returns the validated fix and a note on
+    places still reported in untouched files. Raises :class:`AssistError` for unusable
+    requests and :class:`FixRejectedError` when a gate fails.
     """
     matching = [f for f in report.findings if f.check_id == check_id]
     if not matching:
         raise AssistError(
             f"The current scan has no {check_id} finding. It may be fixed already; scan again."
         )
+    # One finding with every place of this check, so ids from any file can be named.
+    finding = matching[0].model_copy(
+        update={"locations": [loc for found in matching for loc in found.locations]}
+    )
+    ids = [i.strip().lstrip("#") for i in location_ids if i.strip()]
+    known = {loc.id for loc in finding.locations}
+    unknown = [i for i in ids if i not in known]
+    if unknown:
+        listing = ", ".join(_located(loc) for loc in finding.locations[:MAX_LOCATIONS_SHOWN])
+        raise AssistError(
+            f"{', '.join('#' + i for i in unknown)} is not a current place of {check_id}. "
+            f"Its places now: {listing}."
+        )
     resolved = [_as_edit(project, n, edit) for n, edit in enumerate(edits, start=1)]
     context = _context(project, matching, redactions)
-    validated = validate_fix(project, context, matching[0], resolved, raw_findings)
+    validated = validate_fix(project, context, finding, resolved, raw_findings, ids)
     return validated, _elsewhere(matching, set(validated.new_texts))
 
 
-def verify_edits(path: str, check_id: str, edits: list[ProposedEdit]) -> str:
+def verify_edits(
+    path: str, check_id: str, edits: list[ProposedEdit], location_ids: Sequence[str] = ()
+) -> str:
     """Run the fix gates on ``edits`` for the problem ``check_id`` reports, in memory only.
 
     Passing means: every search text appears exactly once, every edited file still parses,
-    the problem is gone from every place it was reported in the edited files, and no other
-    check reports more problems there than before. Raises :class:`FixRejectedError` otherwise.
+    the problem is gone from every place it was reported in the edited files (or from the
+    places named in ``location_ids``), and no other check reports more problems there than
+    before. Raises :class:`FixRejectedError` otherwise.
     """
     project = load_project(path)
-    validated, elsewhere = check_edits(project, analyze_project(project), check_id, edits)
+    validated, elsewhere = check_edits(
+        project, analyze_project(project), check_id, edits, location_ids=location_ids
+    )
     touched = set(validated.new_texts)
     return (
         f"PASSED. The edits remove {check_id} from {', '.join(sorted(touched))} without new "

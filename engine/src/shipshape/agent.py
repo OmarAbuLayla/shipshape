@@ -205,6 +205,8 @@ class _Session:
             )
         try:
             edits = [ProposedEdit.model_validate(e) for e in arguments.get("edits") or []]
+            raw_ids = arguments.get("location_ids") or []
+            ids = [str(i) for i in raw_ids] if isinstance(raw_ids, list) else []
             validated, elsewhere = check_edits(
                 self.workspace.current,
                 self.workspace.report(),
@@ -212,6 +214,7 @@ class _Session:
                 edits,
                 self.workspace.redactions,
                 self.workspace.raw_findings(),
+                ids,
             )
         except (AssistError, ValidationError) as exc:
             return f"ERROR: {exc}", f"{check_id}: unusable request", False

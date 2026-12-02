@@ -8,6 +8,7 @@ from pathlib import Path
 from shipshape import __version__
 from shipshape.blocks import file_info
 from shipshape.checks import Check, default_checks
+from shipshape.fingerprints import assign_ids
 from shipshape.graph import build_graph
 from shipshape.models import (
     SEVERITY_ORDER,
@@ -49,6 +50,7 @@ def analyze_project(
             raw.extend(check.run(project))
         except Exception as exc:  # one broken check must not hide all other results
             errors.append(f"{check.id}: {type(exc).__name__}: {exc}")
+    assign_ids(project, raw)
     if raw_out is not None:
         raw_out.extend(raw)
     findings, suppressed = apply_suppressions(project, raw)

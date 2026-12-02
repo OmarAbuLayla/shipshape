@@ -1,4 +1,4 @@
-// Mirrors engine/src/shipshape/models.py (report schema 0.6) and the API's scan summary.
+// Mirrors engine/src/shipshape/models.py (report schema 0.8) and the API's scan summary.
 
 export type Severity = "critical" | "major" | "minor";
 export type Dimension =
@@ -24,6 +24,8 @@ export interface Location {
   start_line: number | null;
   end_line: number | null;
   cell: number | null;
+  /** Stable id of this place across scans. Missing or empty in reports saved before schema 0.8. */
+  id?: string;
 }
 
 export interface Edit {

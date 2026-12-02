@@ -77,6 +77,14 @@ TOOLS: list[dict[str, Any]] = [
                 "properties": {
                     "check_id": {"type": "string"},
                     "why": {"type": "string", "description": "One sentence: what the fix does."},
+                    "location_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            "Optional: the ids shown after '#' for the places this fix is for. "
+                            "Each of them must be gone afterwards."
+                        ),
+                    },
                     "edits": {
                         "type": "array",
                         "items": {

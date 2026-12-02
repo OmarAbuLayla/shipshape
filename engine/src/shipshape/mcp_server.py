@@ -44,7 +44,12 @@ def scan(path: str, max_findings: int = assist.DEFAULT_MAX_FINDINGS) -> str:
 
 
 @server.tool(annotations=READ_ONLY, structured_output=False)
-def verify_fix(path: str, check_id: str, edits: list[assist.ProposedEdit]) -> str:
+def verify_fix(
+    path: str,
+    check_id: str,
+    edits: list[assist.ProposedEdit],
+    location_ids: list[str] | None = None,
+) -> str:
     """Check proposed edits for one finding in memory, without changing any file.
 
     Each edit targets a .py file (path relative to the project folder) and replaces either an
@@ -52,11 +57,12 @@ def verify_fix(path: str, check_id: str, edits: list[assist.ProposedEdit]) -> st
     ``end_line`` as they are on disk now. Use line numbers to replace a line holding a secret
     without quoting it. Several edits to one file apply in order. The fix passes if every
     edited file still parses, the finding is gone from every place it was reported in the
-    edited files, and no other check finds more problems there. Apply the edits yourself
-    only after it passes.
+    edited files, and no other check finds more problems there. Optionally pass
+    ``location_ids`` (the ids shown after '#' in the scan) to fix exactly those places; then
+    each of them must be gone. Apply the edits yourself only after it passes.
     """
     try:
-        return assist.verify_edits(path, check_id, edits)
+        return assist.verify_edits(path, check_id, edits, location_ids or ())
     except assist.FixRejectedError as exc:
         return f"REJECTED: {exc}. Do not apply these edits; revise them or explain the fix."
     except assist.AssistError as exc:
