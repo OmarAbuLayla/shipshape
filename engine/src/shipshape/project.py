@@ -15,7 +15,10 @@ from shipshape.models import Location
 from shipshape.notebooks import NotebookError, notebook_to_source
 from shipshape.scanner import discover_files
 
-MAX_SOURCE_BYTES = 1_000_000  # larger files are almost always generated or data
+MAX_SOURCE_BYTES = 1_000_000  # larger code is almost always generated or data
+# Notebook files are mostly saved outputs (images as base64), so the file itself may be much
+# bigger than its code; this cap only keeps a giant file from being read into memory.
+MAX_NOTEBOOK_BYTES = 50_000_000
 TEST_DIR_NAMES = frozenset({"tests", "test"})
 # A file named like a test is only treated as one if it contains tests: experiment scripts
 # such as perturbation_test.py share the naming pattern.
@@ -32,6 +35,31 @@ def count_code_lines(text: str) -> int:
     )
 
 
+def _load_source(path: Path) -> tuple[str, tuple[int, ...]] | str:
+    """The analysed text and cell starts of a ``.py`` file or notebook, or why it was skipped.
+
+    The 1 MB limit applies to the code: a notebook's saved outputs (plots, tables) don't
+    count, since only its code cells are analysed. A notebook file still has a much larger
+    cap, so a giant file is never read into memory.
+    """
+    limit = MAX_NOTEBOOK_BYTES if path.suffix == ".ipynb" else MAX_SOURCE_BYTES
+    try:
+        if path.stat().st_size > limit:
+            return f"larger than {limit // 1_000_000} MB, probably generated or data"
+        raw = path.read_text(encoding="utf-8-sig", errors="replace")  # drop a leading BOM
+    except OSError:
+        return "could not be read (unreadable file)"
+    if path.suffix == ".py":
+        return raw, ()
+    try:
+        text, starts = notebook_to_source(raw)
+    except NotebookError:
+        return "could not be read (broken notebook)"
+    if len(text.encode("utf-8")) > MAX_SOURCE_BYTES:
+        return "its code cells are larger than 1 MB, probably generated"
+    return text, starts
+
+
 def read_source(path: Path) -> tuple[str, tuple[int, ...]] | None:
     """The text Shipshape analyses for a ``.py`` file or notebook, and each cell's first line.
 
@@ -40,18 +68,8 @@ def read_source(path: Path) -> tuple[str, tuple[int, ...]] | None:
     """
     if path.suffix not in {".py", ".ipynb"}:
         return None
-    try:
-        if path.stat().st_size > MAX_SOURCE_BYTES:
-            return None
-        raw = path.read_text(encoding="utf-8-sig", errors="replace")  # drop a leading BOM
-    except OSError:
-        return None
-    if path.suffix == ".py":
-        return raw, ()
-    try:
-        return notebook_to_source(raw)
-    except NotebookError:
-        return None
+    loaded = _load_source(path)
+    return None if isinstance(loaded, str) else loaded
 
 
 def skipped_sources(project: Project) -> list[tuple[str, str]]:
@@ -63,15 +81,8 @@ def skipped_sources(project: Project) -> list[tuple[str, str]]:
             continue
         source = loaded.get(rel)
         if source is None:
-            try:
-                too_big = (project.root / rel).stat().st_size > MAX_SOURCE_BYTES
-            except OSError:
-                too_big = False
-            reason = (
-                "larger than 1 MB, probably generated or data"
-                if too_big
-                else "could not be read (unreadable file or broken notebook)"
-            )
+            outcome = _load_source(project.root / rel)
+            reason = outcome if isinstance(outcome, str) else "could not be read"
             skipped.append((rel, reason))
         elif source.tree is None:
             skipped.append((rel, f"does not parse as Python ({_parse_error(source.text)})"))
