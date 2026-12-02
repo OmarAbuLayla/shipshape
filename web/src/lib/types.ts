@@ -262,6 +262,8 @@ export interface AgentStep {
   detail: string;
   result: string;
   ok: boolean;
+  /** "skipped": a proposal for a finding already resolved or gone, or blocked. Missing in old runs. */
+  status?: "ok" | "failed" | "skipped";
 }
 
 export interface AgentRun {
@@ -271,6 +273,8 @@ export interface AgentRun {
   summary: string;
   fixes_applied: string[];
   gave_up_on: string[];
+  /** Missing in runs saved before it existed. */
+  skipped_steps?: number;
   before_grade: string;
   after_grade: string;
   before_scores: Partial<Record<Dimension, number>>;

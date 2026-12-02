@@ -19,7 +19,10 @@ replaces an exact `search` text (unique in the file, copied from read_file witho
 numbers) or whole lines by number. Keep `search` texts short: a few lines around the change. \
 Make the smallest change, fix every reported place in the files you touch, and leave \
 everything else as it is, including comments.
-4. If a fix is rejected, read the reason and try once more at most; then move on.
+4. If a fix is rejected, read the reason and try once more at most; then move on. Only \
+propose fixes for findings in the latest open list: after a passed fix you are told whether \
+the finding is fully resolved or still open, and where. A resolved finding is done; never \
+propose it again.
 5. Never remove a feature, option, argument or code path to make a fix pass. If the only fix \
 does that, leave the finding and explain it in your summary.
 6. This is often research code whose results are already published: keep its behaviour and \

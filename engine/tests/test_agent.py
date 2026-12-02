@@ -11,7 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from shipshape import cli, cli_agent
-from shipshape.agent import AgentLimits, render_log, run_agent
+from shipshape.agent import AgentLimits, AgentStep, StepStatus, render_log, run_agent
 from shipshape.llm.client import ToolCall, ToolTurn
 
 from .conftest import MakeProject
@@ -250,3 +250,63 @@ def test_activity_says_what_is_happening(make_project: MakeProject) -> None:
     assert "Reading lib.py" in seen
     assert "Shipshape is verifying a fix for lint.mutable-default" in seen
     assert seen.count("The model is deciding what to do next") == 3
+
+
+def _fix_lib(path: str = "lib.py") -> ToolCall:
+    return _call(
+        "propose_fix",
+        check_id="lint.mutable-default",
+        why="default to None",
+        edits=[{"path": path, "search": LINT, "replace": FIXED}],
+    )
+
+
+def test_a_resolved_finding_is_named_and_a_repeat_is_skipped(make_project: MakeProject) -> None:
+    project = make_project({"lib.py": LINT})
+    model = ScriptedModel(
+        [[_fix_lib()], [_call("list_findings")], [_fix_lib()], [_call("finish", summary="done")]]
+    )
+    result = run_agent(project, model, AgentLimits(max_rejections=1))
+    fix, listing, repeat = result.run.steps[0], result.run.steps[1], result.run.steps[2]
+    assert fix.status == StepStatus.OK
+    assert "lint.mutable-default is now fully resolved" in fix.result
+    assert listing.result.startswith("Fixed in this run, fully resolved")
+    assert "lint.mutable-default (step 1)" in listing.result
+    assert repeat.status == StepStatus.SKIPPED and not repeat.ok
+    assert repeat.result.startswith("SKIPPED: lint.mutable-default was already resolved in step 1")
+    assert repeat.detail == "lint.mutable-default: already resolved in step 1"
+    assert result.run.skipped_steps == 1
+    assert result.run.gave_up_on == []  # a skip is not a rejection, even with max_rejections=1
+    log = render_log(result.run)
+    assert "3. [--] `propose_fix`" in log
+    assert "Skipped 1 proposal for" in log
+
+
+def test_a_partial_fix_says_where_the_finding_is_still_open(make_project: MakeProject) -> None:
+    project = make_project({"lib.py": LINT, "other.py": LINT})
+    model = ScriptedModel([[_fix_lib()], [_call("finish", summary="half")]])
+    result = run_agent(project, model)
+    text = result.run.steps[0].result
+    assert "lint.mutable-default is still open at other.py:1 #" in text
+    assert "Most severe open findings" in text
+
+
+def test_a_proposal_for_a_finding_that_never_existed_is_skipped(
+    make_project: MakeProject,
+) -> None:
+    project = make_project({"lib.py": LINT})
+    model = ScriptedModel(
+        [
+            [_call("propose_fix", check_id="repro.missing-seed", why="x", edits=[])],
+            [_call("finish", summary="done")],
+        ]
+    )
+    result = run_agent(project, model)
+    step = result.run.steps[0]
+    assert step.status == StepStatus.SKIPPED
+    assert step.result.startswith("SKIPPED: the current scan has no repro.missing-seed finding")
+
+
+def test_steps_saved_before_status_existed_still_load() -> None:
+    assert AgentStep.model_validate({"number": 1, "tool": "x", "ok": False}).status == "failed"
+    assert AgentStep.model_validate({"number": 1, "tool": "x"}).status == "ok"

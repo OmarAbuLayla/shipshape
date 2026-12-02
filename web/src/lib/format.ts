@@ -1,4 +1,12 @@
-import type { Exclusions, Location, Severity } from "./types";
+import type { AgentStep, Exclusions, Location, Severity } from "./types";
+
+/** How an agent step is drawn: passed/rejected fixes, grey skips, dashed tool errors. */
+export function stepKind(step: Pick<AgentStep, "tool" | "ok" | "status">): string {
+  const status = step.status ?? (step.ok ? "ok" : "failed");
+  if (status === "skipped") return "skipped";
+  if (step.tool === "propose_fix") return status === "ok" ? "passed" : "rejected";
+  return status === "ok" ? "" : "error";
+}
 
 const SEVERITY_RANK: Record<Severity, number> = { critical: 0, major: 1, minor: 2 };
 

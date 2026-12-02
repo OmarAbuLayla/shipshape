@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatLocation, splitSteps, worstSeverity } from "./format";
+import { formatLocation, splitSteps, stepKind, worstSeverity } from "./format";
 import { boxesForFinding, buildViewGraph, defaultExpanded, findingsOfBox, folderId, groupId } from "./graphModel";
 import type { ReactElement } from "react";
 
@@ -235,5 +235,19 @@ describe("lesson markdown", () => {
     expect(elements.map((e) => e.type)).toEqual(["a", "code"]);
     expect((elements[0]!.props as { href: string }).href).toBe("https://example.org");
     expect(parts).toContain("bad");
+  });
+});
+
+describe("stepKind", () => {
+  it("draws fixes as passed or rejected, and skips grey", () => {
+    expect(stepKind({ tool: "propose_fix", ok: true, status: "ok" })).toBe("passed");
+    expect(stepKind({ tool: "propose_fix", ok: false, status: "failed" })).toBe("rejected");
+    expect(stepKind({ tool: "propose_fix", ok: false, status: "skipped" })).toBe("skipped");
+    expect(stepKind({ tool: "read_file", ok: false, status: "failed" })).toBe("error");
+  });
+
+  it("falls back to ok for runs saved before status existed", () => {
+    expect(stepKind({ tool: "propose_fix", ok: false })).toBe("rejected");
+    expect(stepKind({ tool: "list_findings", ok: true })).toBe("");
   });
 });

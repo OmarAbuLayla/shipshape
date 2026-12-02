@@ -3,7 +3,7 @@ import { Link, useParams } from "react-router-dom";
 
 import { Check } from "../components/icons";
 import { api, ApiError } from "../lib/api";
-import { capitalize, plural, scoreColor } from "../lib/format";
+import { capitalize, plural, scoreColor, stepKind } from "../lib/format";
 import { useHealth, useLoad, usePoll } from "../lib/hooks";
 import { DIMENSIONS, type AgentRun, type AgentState, type AgentStep, type ScanSummary } from "../lib/types";
 import { Patch } from "./FixesPage";
@@ -147,7 +147,7 @@ function Timeline({ state }: { state: AgentState }) {
 }
 
 function StepRow({ step }: { step: AgentStep }) {
-  const kind = step.tool === "propose_fix" ? (step.ok ? "passed" : "rejected") : step.ok ? "" : "error";
+  const kind = stepKind(step);
   return (
     <li className={`agent-step ${kind}`}>
       <span className="num mono">{step.number}</span>
@@ -155,7 +155,7 @@ function StepRow({ step }: { step: AgentStep }) {
         <b>{TOOL_LABEL[step.tool] ?? step.tool}</b> <span className="mono step-detail">{step.detail}</span>
         {!step.ok && step.result && <span className="reason">{step.result}</span>}
       </span>
-      {step.tool === "propose_fix" && <span className={`tag ${kind}`}>{step.ok ? "passed" : "rejected"}</span>}
+      {step.tool === "propose_fix" && <span className={`tag ${kind}`}>{kind}</span>}
     </li>
   );
 }
@@ -230,6 +230,12 @@ function Result({ scan, state, run }: { scan: ScanSummary; state: AgentState; ru
             ))}
           </ul>
         </section>
+      )}
+      {(run.skipped_steps ?? 0) > 0 && (
+        <p className="muted small-note">
+          Skipped {run.skipped_steps} {run.skipped_steps === 1 ? "proposal" : "proposals"} for findings that were
+          already resolved, gone or blocked.
+        </p>
       )}
       {run.gave_up_on.length > 0 && (
         <p className="muted small-note">Stopped trying after repeated rejections: {run.gave_up_on.join(", ")}.</p>

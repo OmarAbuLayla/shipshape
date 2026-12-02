@@ -14,20 +14,22 @@ import json
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from shipshape.agent_prompts import SYSTEM_PROMPT, TOOLS
 from shipshape.analyzer import analyze_project
-from shipshape.assist import AssistError, ProposedEdit, check_edits, report_text
+from shipshape.assist import AssistError, ProposedEdit, check_edits, located, report_text
+from shipshape.checks.base import plural
 from shipshape.checks.security import secret_values
 from shipshape.fixes import unified_patch
 from shipshape.llm.client import ToolCall, ToolChatClient
 from shipshape.llm.context import Redactions
 from shipshape.llm.settings import estimate_cost
 from shipshape.llm.validate import FixRejectedError
-from shipshape.models import Dimension, Finding, Report
+from shipshape.models import SEVERITY_ORDER, Dimension, Finding, Report
 from shipshape.project import Project
 
 MAX_READ_LINES = 200
@@ -47,6 +49,18 @@ class AgentLimits:
     max_rejections: int = 3  # per finding, before the doom-loop guard stops it
 
 
+class StepStatus(StrEnum):
+    """How a step ended.
+
+    ``skipped`` means nothing was tried: the fix was for a finding that is already resolved or
+    gone, or the doom-loop guard blocked it. It is wasted effort, but not a rejected fix.
+    """
+
+    OK = "ok"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
 class AgentStep(BaseModel):
     """One tool call and what came of it."""
 
@@ -54,7 +68,17 @@ class AgentStep(BaseModel):
     tool: str
     detail: str = ""
     result: str = ""
-    ok: bool = True
+    ok: bool = True  # status == ok; kept for runs saved before ``status`` existed
+    status: StepStatus = StepStatus.OK
+
+    @model_validator(mode="before")
+    @classmethod
+    def _status_from_ok(cls, data: Any) -> Any:
+        """Runs saved before ``status`` existed only have ``ok``."""
+        if isinstance(data, dict) and "status" not in data:
+            ok = data.get("ok", True)
+            return {**data, "status": StepStatus.OK if ok else StepStatus.FAILED}
+        return data
 
 
 class AgentRun(BaseModel):
@@ -66,6 +90,7 @@ class AgentRun(BaseModel):
     summary: str = ""
     fixes_applied: list[str] = Field(default_factory=list)
     gave_up_on: list[str] = Field(default_factory=list)
+    skipped_steps: int = 0  # proposals for findings already resolved or gone, and blocked ones
     before_grade: str = ""
     after_grade: str = ""
     before_scores: dict[Dimension, int] = Field(default_factory=dict)
@@ -123,6 +148,10 @@ class _Workspace:
         self._report = None
 
 
+StepResult = tuple[str, str, StepStatus]  # (result for the model, log detail, status)
+OPEN_SHOWN = 3  # most severe open findings named after a passed fix
+
+
 class _Session:
     """Runs one agent session: dispatches tool calls and enforces the guard rails."""
 
@@ -131,30 +160,50 @@ class _Session:
         self.limits = limits
         self.run = run
         self.rejections: Counter[str] = Counter()
+        self.resolved: dict[str, int] = {}  # check id -> step that resolved it completely
         self.finished = False
 
-    def call(self, tool: ToolCall) -> tuple[str, str, bool]:
-        """Run one tool call; returns (result for the model, log detail, ok)."""
+    @property
+    def step_number(self) -> int:
+        """The number the step being run now will get in the log."""
+        return len(self.run.steps) + 1
+
+    def call(self, tool: ToolCall) -> StepResult:
+        """Run one tool call."""
         try:
             arguments = json.loads(tool.arguments or "{}")
             if not isinstance(arguments, dict):
                 raise ValueError("arguments must be a JSON object")
         except ValueError as exc:
-            return f"ERROR: the arguments are not valid JSON ({exc}).", tool.arguments[:80], False
-        handler: Callable[[dict[str, Any]], tuple[str, str, bool]] | None = {
+            return (
+                f"ERROR: the arguments are not valid JSON ({exc}).",
+                tool.arguments[:80],
+                StepStatus.FAILED,
+            )
+        handler: Callable[[dict[str, Any]], StepResult] | None = {
             "list_findings": self._list_findings,
             "read_file": self._read_file,
             "propose_fix": self._propose_fix,
             "finish": self._finish,
         }.get(tool.name)
         if handler is None:
-            return f"ERROR: there is no tool called {tool.name!r}.", "", False
+            return f"ERROR: there is no tool called {tool.name!r}.", "", StepStatus.FAILED
         return handler(arguments)
 
-    def _list_findings(self, _: dict[str, Any]) -> tuple[str, str, bool]:
+    def _list_findings(self, _: dict[str, Any]) -> StepResult:
         report = self.workspace.report()
-        text = self.workspace.redactions.redact(report_text(report, FINDINGS_SHOWN))
-        return text, f"grade {report.grade}, {len(report.findings)} findings", True
+        text = report_text(report, FINDINGS_SHOWN)
+        if self.resolved:
+            done = ", ".join(f"{check} (step {step})" for check, step in self.resolved.items())
+            text = (
+                f"Fixed in this run, fully resolved (do not propose these again): {done}.\n\n"
+                + text
+            )
+        return (
+            self.workspace.redactions.redact(text),
+            f"grade {report.grade}, {len(report.findings)} findings",
+            StepStatus.OK,
+        )
 
     def _text_of(self, path: str) -> str | None:
         """The current text of a readable project file, or ``None``."""
@@ -174,7 +223,7 @@ class _Session:
         except OSError:
             return None
 
-    def _read_file(self, arguments: dict[str, Any]) -> tuple[str, str, bool]:
+    def _read_file(self, arguments: dict[str, Any]) -> StepResult:
         path = str(arguments.get("path", "")).replace("\\", "/")
         text = self._text_of(path)
         if text is None:
@@ -182,7 +231,7 @@ class _Session:
                 f"ERROR: {path!r} cannot be read: only the project's .py files and small "
                 "text files (never .env) are available.",
                 path,
-                False,
+                StepStatus.FAILED,
             )
         lines = text.splitlines()
         start = max(int(arguments.get("start_line") or 1), 1)
@@ -191,25 +240,42 @@ class _Session:
         body = "\n".join(f"{n:>5}| {lines[n - 1]}" for n in range(start, end + 1))
         more = f"\n... {len(lines) - end} more lines" if end < len(lines) else ""
         text = self.workspace.redactions.redact(f"### {path} (lines {start}-{end})\n{body}{more}")
-        return text, f"{path}:{start}-{end}", True
+        return text, f"{path}:{start}-{end}", StepStatus.OK
 
-    def _propose_fix(self, arguments: dict[str, Any]) -> tuple[str, str, bool]:
+    def _skip(self, message: str, detail: str) -> StepResult:
+        self.run.skipped_steps += 1
+        return message, detail, StepStatus.SKIPPED
+
+    def _propose_fix(self, arguments: dict[str, Any]) -> StepResult:
         check_id = str(arguments.get("check_id", ""))
         why = str(arguments.get("why", ""))[:160]
         if self.rejections[check_id] >= self.limits.max_rejections:
-            return (
+            return self._skip(
                 f"STOP: fixes for {check_id} were rejected {self.rejections[check_id]} times. "
                 "Leave this finding and explain it in your summary.",
                 f"{check_id}: blocked by the doom-loop guard",
-                False,
+            )
+        report = self.workspace.report()
+        if not any(f.check_id == check_id for f in report.findings):
+            if check_id in self.resolved:
+                return self._skip(
+                    f"SKIPPED: {check_id} was already resolved in step "
+                    f"{self.resolved[check_id]}. Do not propose it again; pick an open finding "
+                    f"from the latest list.{self._open_findings(report)}",
+                    f"{check_id}: already resolved in step {self.resolved[check_id]}",
+                )
+            return self._skip(
+                f"SKIPPED: the current scan has no {check_id} finding. Pick an open finding "
+                f"from the latest list.{self._open_findings(report)}",
+                f"{check_id}: no such finding",
             )
         try:
             edits = [ProposedEdit.model_validate(e) for e in arguments.get("edits") or []]
             raw_ids = arguments.get("location_ids") or []
             ids = [str(i) for i in raw_ids] if isinstance(raw_ids, list) else []
-            validated, elsewhere = check_edits(
+            validated, _ = check_edits(
                 self.workspace.current,
-                self.workspace.report(),
+                report,
                 check_id,
                 edits,
                 self.workspace.redactions,
@@ -217,7 +283,7 @@ class _Session:
                 ids,
             )
         except (AssistError, ValidationError) as exc:
-            return f"ERROR: {exc}", f"{check_id}: unusable request", False
+            return f"ERROR: {exc}", f"{check_id}: unusable request", StepStatus.FAILED
         except FixRejectedError as exc:
             self.rejections[check_id] += 1
             if self.rejections[check_id] >= self.limits.max_rejections:
@@ -226,22 +292,47 @@ class _Session:
             return (
                 f"REJECTED: {exc}. {left} attempt(s) left for this finding.",
                 f"{check_id}: rejected ({exc})",
-                False,
+                StepStatus.FAILED,
             )
         self.workspace.apply(validated.new_texts)
         self.run.fixes_applied.append(f"{check_id}: {why}")
-        report = self.workspace.report()
         return (
-            f"PASSED and applied to the working copy.{elsewhere} The project now grades "
-            f"{report.grade} with {len(report.findings)} findings.",
+            "PASSED and applied to the working copy. " + self._after_pass(check_id),
             f"{check_id}: applied ({', '.join(sorted(validated.new_texts))}) - {why}",
-            True,
+            StepStatus.OK,
         )
 
-    def _finish(self, arguments: dict[str, Any]) -> tuple[str, str, bool]:
+    def _after_pass(self, check_id: str) -> str:
+        """Whether ``check_id`` is now gone, the new grade, and what is most worth doing next."""
+        report = self.workspace.report()
+        still = [loc for f in report.findings if f.check_id == check_id for loc in f.locations]
+        if still:
+            places = ", ".join(located(loc) for loc in still[:8])
+            more = f" and {len(still) - 8} more" if len(still) > 8 else ""
+            status = f"{check_id} is still open at {places}{more}."
+        else:
+            self.resolved[check_id] = self.step_number
+            status = f"{check_id} is now fully resolved; do not propose it again."
+        grade = f" The project now grades {report.grade} with {len(report.findings)} findings."
+        return self.workspace.redactions.redact(status + grade + self._open_findings(report))
+
+    def _open_findings(self, report: Report) -> str:
+        """The most severe open findings the guard still allows, for the model's next choice."""
+        allowed = [
+            f for f in report.findings if self.rejections[f.check_id] < self.limits.max_rejections
+        ]
+        open_ = sorted(allowed, key=lambda f: SEVERITY_ORDER[f.severity])[:OPEN_SHOWN]
+        if not open_:
+            return " Nothing fixable is left open."
+        names = "; ".join(
+            f"{f.check_id} ({f.severity.value}) at {located(f.locations[0])}" for f in open_
+        )
+        return f" Most severe open findings: {names}."
+
+    def _finish(self, arguments: dict[str, Any]) -> StepResult:
         self.run.summary = str(arguments.get("summary", "")).strip()
         self.finished = True
-        return "Session finished.", "", True
+        return "Session finished.", "", StepStatus.OK
 
 
 def _assistant_message(text: str, calls: Sequence[ToolCall]) -> dict[str, Any]:
@@ -329,13 +420,14 @@ def run_agent(
         for call in turn.tool_calls:
             if on_activity is not None:
                 on_activity(_activity(call))
-            result, detail, ok = session.call(call)
+            result, detail, status = session.call(call)
             step = AgentStep(
                 number=len(run.steps) + 1,
                 tool=call.name,
                 detail=detail,
                 result=result[:RESULT_PREVIEW],
-                ok=ok,
+                ok=status is StepStatus.OK,
+                status=status,
             )
             run.steps.append(step)
             if on_step is not None:
@@ -381,8 +473,15 @@ def render_log(run: AgentRun) -> str:
         lines += ["## Summary", "", run.summary, ""]
     if run.gave_up_on:
         lines += [f"Gave up after repeated rejections: {', '.join(run.gave_up_on)}.", ""]
+    if run.skipped_steps:
+        lines += [
+            f"Skipped {plural(run.skipped_steps, 'proposal')} for findings that were already "
+            "resolved, gone or blocked.",
+            "",
+        ]
     lines += ["## Steps", ""]
+    marks = {StepStatus.OK: "ok", StepStatus.FAILED: "!!", StepStatus.SKIPPED: "--"}
     for step in run.steps:
-        mark = "ok" if step.ok else "!!"
+        mark = marks[step.status]
         lines.append(f"{step.number}. [{mark}] `{step.tool}` {step.detail}")
     return "\n".join(lines) + "\n"

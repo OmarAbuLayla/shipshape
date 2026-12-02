@@ -572,10 +572,13 @@ a.btn.primary { color: var(--on-primary); }
 .agent-step.passed { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 7%, var(--surface)); }
 .agent-step.rejected { border-color: var(--crit); background: color-mix(in srgb, var(--crit) 6%, var(--surface)); }
 .agent-step.error { border-style: dashed; }
+.agent-step.skipped { color: var(--muted); background: var(--surface-2, var(--surface)); }
+.agent-step.skipped .reason { color: var(--muted); }
 .agent-step.pending { color: var(--muted); display: block; animation: pulse 1.2s ease-in-out infinite; }
 .agent-step .tag { font: 600 11px var(--font-mono); text-transform: uppercase; letter-spacing: 0.04em; padding: 2px 7px; border-radius: 99px; }
 .agent-step .tag.passed { color: var(--ok); border: 1px solid var(--ok); }
 .agent-step .tag.rejected { color: var(--crit); border: 1px solid var(--crit); }
+.agent-step .tag.skipped { color: var(--faint); border: 1px solid var(--line); }
 .agent-summary { max-width: 760px; font-size: 14.5px; line-height: 1.6; white-space: pre-wrap; }
 @keyframes pulse { 50% { opacity: 0.45; } }
 @media (prefers-reduced-motion: reduce) { .agent-step.pending { animation: none; } }

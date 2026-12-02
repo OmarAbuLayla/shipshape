@@ -62,7 +62,7 @@ def load_project(path: str) -> Project:
     return Project.load(root)
 
 
-def _located(location: Location) -> str:
+def located(location: Location) -> str:
     """``path:line #id``: where a place is, plus its stable id for verify_fix."""
     text = format_location(location)
     return f"{text} #{location.id}" if location.id else text
@@ -71,7 +71,7 @@ def _located(location: Location) -> str:
 def _finding_lines(number: int, finding: Finding) -> list[str]:
     lesson = find_lesson(finding.check_id)
     shown = finding.locations[:MAX_LOCATIONS_SHOWN]
-    where = ", ".join(_located(loc) for loc in shown)
+    where = ", ".join(located(loc) for loc in shown)
     if len(finding.locations) > len(shown):
         where += f" and {len(finding.locations) - len(shown)} more"
     lines = [
@@ -197,10 +197,7 @@ def _as_edit(project: Project, number: int, proposed: ProposedEdit) -> Edit:
 def _elsewhere(findings: list[Finding], touched: set[str]) -> str:
     """Where the problem is still reported outside the edited files, for the PASSED message."""
     places = [
-        _located(loc)
-        for finding in findings
-        for loc in finding.locations
-        if loc.path not in touched
+        located(loc) for finding in findings for loc in finding.locations if loc.path not in touched
     ]
     if not places:
         return ""
@@ -237,7 +234,7 @@ def check_edits(
     known = {loc.id for loc in finding.locations}
     unknown = [i for i in ids if i not in known]
     if unknown:
-        listing = ", ".join(_located(loc) for loc in finding.locations[:MAX_LOCATIONS_SHOWN])
+        listing = ", ".join(located(loc) for loc in finding.locations[:MAX_LOCATIONS_SHOWN])
         raise AssistError(
             f"{', '.join('#' + i for i in unknown)} is not a current place of {check_id}. "
             f"Its places now: {listing}."
