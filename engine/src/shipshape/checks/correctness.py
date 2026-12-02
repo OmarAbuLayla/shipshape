@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+from dataclasses import dataclass
 from typing import ClassVar
 
 from shipshape.astutil import calls, get_keyword, is_constant, last_name, split_words
@@ -105,18 +106,32 @@ def _is_modulo_filter(node: ast.expr) -> bool:
     )
 
 
+RANGE_CALLS = frozenset({"range", "xrange", "arange"})
 SHUFFLE_FUNCTIONS = frozenset({"shuffle"})  # np.random.shuffle(idx), random.shuffle(idx)
 
 
+def _is_permutation(node: ast.expr) -> bool:
+    return isinstance(node, ast.Call) and last_name(node) == "permutation"
+
+
+def _is_sampled_range(node: ast.expr) -> bool:
+    """``random.sample(range(n), k)``: positions drawn in random order."""
+    return (
+        isinstance(node, ast.Call)
+        and last_name(node) == "sample"
+        and bool(node.args)
+        and isinstance(node.args[0], ast.Call)
+        and last_name(node.args[0]) in RANGE_CALLS
+    )
+
+
 def _shuffled_index_names(tree: ast.AST) -> set[str]:
-    """Names holding shuffled positions: ``idx = np.random.permutation(n)``, or a list or
-    range that is later passed to ``shuffle``."""
+    """Names holding shuffled positions: ``idx = np.random.permutation(n)``,
+    ``idx = random.sample(range(n), n)``, or a list or range later passed to ``shuffle``."""
     names: set[str] = set()
     for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Assign)
-            and isinstance(node.value, ast.Call)
-            and last_name(node.value) == "permutation"
+        if isinstance(node, ast.Assign) and (
+            _is_permutation(node.value) or _is_sampled_range(node.value)
         ):
             names.update(t.id for t in node.targets if isinstance(t, ast.Name))
         elif (
@@ -197,10 +212,36 @@ class GroupedSplitLeakage(Check):
     concept: ClassVar[str] = "Data leakage in evaluation"
 
     def run(self, project: Project) -> list[Finding]:
-        """Flag files that split per sample while a grouping variable is in scope."""
-        return [f for source in project.parsed if (f := self._check(source)) is not None]
+        """Flag files that split per sample while a grouping variable is in scope.
 
-    def _check(self, source: SourceFile) -> Finding | None:
+        All such files make one finding, like every other check, so a project with the same
+        split in two scripts is not counted twice.
+        """
+        hits = [hit for source in project.parsed if (hit := self._check(source)) is not None]
+        if not hits:
+            return []
+        word = hits[0].word
+        if len(hits) == 1:
+            where = f"this file also tracks `{word}` (first on line {hits[0].line})"
+        else:
+            named = ", ".join(f"`{h.word}` in {h.path}" for h in hits[:3])
+            more = f" and {len(hits) - 3} more" if len(hits) > 3 else ""
+            where = f"{plural(len(hits), 'file')} also track a grouping variable ({named}{more})"
+        message = (
+            f"Data is split sample by sample, but {where}. If samples from the same {word} end "
+            f"up on both the training and the test side, the test score partly measures how "
+            f"well the model remembers that {word}, so it will look better than it really is. "
+            f"Use a group-aware split (for example GroupShuffleSplit with groups set to the "
+            f"{word} ids), unless mixing is intended for this experiment."
+        )
+        locations = [loc for hit in hits for loc in hit.locations]
+        evidence = "; ".join(
+            f"{h.path}: group variable `{h.word}`, {plural(len(h.locations), 'split site')}"
+            for h in hits
+        )
+        return [self.finding(message, locations, evidence=evidence)]
+
+    def _check(self, source: SourceFile) -> _SplitHit | None:
         assert source.tree is not None
         sites = sample_split_sites(source.tree)
         if not sites or uses_group_split(source.tree):
@@ -209,20 +250,22 @@ class GroupedSplitLeakage(Check):
         if not mentions:
             return None
         word = min(mentions, key=GROUP_WORDS.index)
-        line = mentions[word]
-        message = (
-            f"Data is split sample by sample, but this file also tracks `{word}` "
-            f"(first on line {line}). If samples from the same {word} end up on both the "
-            f"training and the test side, the test score partly measures how well the model "
-            f"remembers that {word}, so it will look better than it really is. Use a "
-            f"group-aware split (for example GroupShuffleSplit with groups set to the {word} "
-            f"ids), unless mixing is intended for this experiment."
+        return _SplitHit(
+            path=source.path,
+            word=word,
+            line=mentions[word],
+            locations=[source.location(site) for site in sites],
         )
-        return self.finding(
-            message,
-            [source.location(site) for site in sites],
-            evidence=f"group variable `{word}`, {plural(len(sites), 'split site')}",
-        )
+
+
+@dataclass(frozen=True)
+class _SplitHit:
+    """One file that splits per sample while it tracks a grouping variable."""
+
+    path: str
+    word: str
+    line: int
+    locations: list[Location]
 
 
 # Calls that tell someone what happened, stop the program, or keep count of it.

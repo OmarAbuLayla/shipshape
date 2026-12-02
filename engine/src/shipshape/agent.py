@@ -31,6 +31,7 @@ from shipshape.llm.settings import estimate_cost
 from shipshape.llm.validate import FixRejectedError
 from shipshape.models import SEVERITY_ORDER, Dimension, Finding, Report
 from shipshape.project import Project
+from shipshape.scoring import grade_text
 
 MAX_READ_LINES = 200
 MAX_TEXT_BYTES = 100_000
@@ -201,7 +202,7 @@ class _Session:
             )
         return (
             self.workspace.redactions.redact(text),
-            f"grade {report.grade}, {len(report.findings)} findings",
+            f"grade {grade_text(report.grade)}, {len(report.findings)} findings",
             StepStatus.OK,
         )
 
@@ -313,7 +314,10 @@ class _Session:
         else:
             self.resolved[check_id] = self.step_number
             status = f"{check_id} is now fully resolved; do not propose it again."
-        grade = f" The project now grades {report.grade} with {len(report.findings)} findings."
+        grade = (
+            f" The project now grades {grade_text(report.grade)} with "
+            f"{len(report.findings)} findings."
+        )
         return self.workspace.redactions.redact(status + grade + self._open_findings(report))
 
     def _open_findings(self, report: Report) -> str:

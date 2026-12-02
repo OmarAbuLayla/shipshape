@@ -29,6 +29,7 @@ function FixResult({ scan, run }: { scan: ScanSummary; run: FixRun }) {
   const applied = run.outcomes.filter((o) => o.applied).length;
   const skipped = run.outcomes.filter((o) => !o.applied);
   const secondRound = run.outcomes.filter((o) => o.second_round);
+  const partial = run.outcomes.filter((o) => o.applied && (o.places_left ?? 0) > 0);
   const download = (format: "patch" | "zip") => `/api/scans/${scan.id}/fixes/download?format=${format}`;
   return (
     <div className="page fixes">
@@ -91,6 +92,28 @@ function FixResult({ scan, run }: { scan: ScanSummary; run: FixRun }) {
                 </span>
               </li>
             ))}
+          </ul>
+        </section>
+      )}
+
+      {partial.length > 0 && (
+        <section className="sec">
+          <h2>Partly fixed</h2>
+          <p className="muted small-note">
+            These fixes were applied, but the check still finds the problem in places the fix could not reach (for
+            example a notebook, which Shipshape doesn't edit yet).
+          </p>
+          <ul className="partial-list">
+            {partial.map((o) => {
+              const before = o.places_before ?? 0;
+              const left = o.places_left ?? 0;
+              return (
+                <li key={o.finding}>
+                  <b>{o.title}</b>: partly fixed, {before - left} of {plural(before, "place")}
+                  <span className="muted">, {left} still open</span>
+                </li>
+              );
+            })}
           </ul>
         </section>
       )}

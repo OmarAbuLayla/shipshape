@@ -37,9 +37,40 @@ FRAME_METHODS = frozenset(
 FRAME_ATTRIBUTES = frozenset({"iloc", "loc", "shape", "columns", "dtypes", "values", "ndim"})
 
 
+# numpy random functions that return a single number unless given a size: how many
+# positional arguments they take before ``size``.
+SCALAR_RANDOM = {
+    "rand": 0,
+    "randn": 0,
+    "random": 0,
+    "random_sample": 0,
+    "ranf": 0,
+    "sample": 0,
+    "randint": 2,
+    "uniform": 2,
+    "normal": 2,
+    "beta": 2,
+    "binomial": 2,
+    "choice": 1,
+    "poisson": 1,
+    "exponential": 1,
+    "standard_normal": 0,
+}
+
+
+def _is_random_scalar(node: ast.Call) -> bool:
+    """``np.random.randint(1, 10)``: a single number, not an array (no ``size`` given)."""
+    parts = dotted_name(node.func).split(".")
+    if len(parts) < 3 or parts[-2] != "random" or parts[-1] not in SCALAR_RANDOM:
+        return False
+    if any(kw.arg == "size" for kw in node.keywords):
+        return False
+    return len(node.args) <= SCALAR_RANDOM[parts[-1]]
+
+
 def _is_array_call(node: ast.expr) -> bool:
     """``pd.read_csv(...)``, ``np.zeros(...)``, ``df.merge(...)`` and the like."""
-    if not isinstance(node, ast.Call):
+    if not isinstance(node, ast.Call) or _is_random_scalar(node):
         return False
     root = dotted_name(node.func).split(".", 1)[0]
     method = node.func.attr if isinstance(node.func, ast.Attribute) else ""

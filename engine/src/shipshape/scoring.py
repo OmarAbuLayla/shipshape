@@ -21,6 +21,24 @@ def dimension_scores(findings: Iterable[Finding]) -> dict[Dimension, int]:
     return scores
 
 
+NOT_GRADED = "not graded"
+
+
+def not_graded_reason(skipped: int) -> str:
+    """Why a report has no grade: every file was skipped, or there was no code at all."""
+    if skipped:
+        return (
+            "every Python file and notebook was skipped, so no code could be analysed "
+            "(see the files that could not be read)"
+        )
+    return "no Python code was found, so there is nothing to grade"
+
+
+def grade_text(grade: str) -> str:
+    """The grade for display, or ``not graded`` for a report with nothing analysed."""
+    return grade or NOT_GRADED
+
+
 def overall_grade(scores: dict[Dimension, int]) -> str:
     """Letter grade from the average dimension score."""
     average = sum(scores.values()) / len(scores) if scores else 100

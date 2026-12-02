@@ -8,6 +8,7 @@ from pathlib import Path
 from shipshape import __version__
 from shipshape.blocks import file_info
 from shipshape.checks import Check, default_checks
+from shipshape.checks.copies import note_copies
 from shipshape.fingerprints import assign_ids
 from shipshape.graph import build_graph
 from shipshape.models import (
@@ -54,6 +55,7 @@ def analyze_project(
     if raw_out is not None:
         raw_out.extend(raw)
     findings, suppressed = apply_suppressions(project, raw)
+    note_copies(findings)
     findings.sort(key=lambda f: (SEVERITY_ORDER[f.severity], f.dimension, f.check_id))
     scores = dimension_scores(findings)
     graph = None
@@ -66,18 +68,22 @@ def analyze_project(
         files = file_info(project, findings)
     except Exception as exc:  # blocks are a convenience; the findings stand without them
         errors.append(f"blocks: {type(exc).__name__}: {exc}")
+    lines_of_code = sum(s.code_lines for s in project.sources)
+    analysed_lines = sum(s.code_lines for s in project.sources if s.tree is not None)
     return Report(
         engine_version=__version__,
         project_name=project.name,
         stats=ProjectStats(
             python_files=sum(not s.is_notebook for s in project.sources),
             notebooks=sum(s.is_notebook for s in project.sources),
-            lines_of_code=sum(s.code_lines for s in project.sources),
+            lines_of_code=lines_of_code,
         ),
         files_scanned=[s.path for s in project.sources],
         findings=findings,
         scores=scores,
-        grade=overall_grade(scores),
+        # A grade needs code the checks could read: with nothing analysed, perfect scores
+        # would mean nothing.
+        grade=overall_grade(scores) if analysed_lines else "",
         check_errors=errors,
         skipped=[SkippedFile(path=p, reason=r) for p, r in skipped_sources(project)],
         graph=graph,

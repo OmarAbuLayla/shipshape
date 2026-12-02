@@ -77,6 +77,20 @@ def _deltas(before: Report, after: Report) -> list[CheckDelta]:
     ]
 
 
+def _count_places(outcomes: list[FixOutcome], before: Report, after: Report) -> None:
+    """Record, per fix, how many places its check flagged before and still flags after.
+
+    An applied fix whose check still flags places is a partial fix ("7 of 13 places").
+    """
+    counts: list[Counter[str]] = [Counter(), Counter()]
+    for report, count in zip((before, after), counts, strict=True):
+        for finding in report.findings:
+            count[finding.check_id] += len(finding.locations)
+    for outcome in outcomes:
+        outcome.places_before = counts[0][outcome.check_id]
+        outcome.places_left = counts[1][outcome.check_id]
+
+
 def uses_crlf(root: Path, rel: str) -> bool:
     """True if the file on disk has Windows line endings (Shipshape reads text with plain LF)."""
     try:
@@ -162,9 +176,26 @@ def _second_round(current: Project, collided: list[FixOutcome], regenerate: Rege
         elif outcome.check_id in applied:
             outcome.applied, outcome.second_round = True, True
             outcome.reason = "Regenerated against the fixed code and applied in a second round."
+        elif notebooks := _only_in_notebooks(retry, outcome.check_id):
+            outcome.reason += (
+                f" The rest is in {notebooks}, which Shipshape doesn't edit yet "
+                f"(coming with notebook support)."
+            )
         else:
             outcome.reason += f" A second try did not fit either ({why.get(outcome.check_id)})."
     return current
+
+
+def _only_in_notebooks(report: Report, check_id: str) -> str:
+    """``a.ipynb`` / ``a.ipynb and b.ipynb`` when every place ``check_id`` still flags is in a
+    notebook, else ``""``."""
+    paths = sorted(
+        {loc.path for f in report.findings if f.check_id == check_id for loc in f.locations}
+    )
+    if not paths or not all(p.endswith(".ipynb") for p in paths):
+        return ""
+    named = [f"`{p}`" for p in paths[:3]] + ([f"{len(paths) - 3} more"] if len(paths) > 3 else [])
+    return named[0] if len(named) == 1 else ", ".join(named[:-1]) + " and " + named[-1]
 
 
 def apply_fixes(
@@ -190,6 +221,7 @@ def apply_fixes(
         if s.path in current.overrides and s.text != before_texts.get(s.path)
     }
     after = analyze_project(current)
+    _count_places(outcomes, report, after)
     run = FixRun(
         outcomes=outcomes,
         changed_files=sorted(texts),

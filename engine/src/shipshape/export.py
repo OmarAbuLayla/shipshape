@@ -13,6 +13,7 @@ from collections import Counter
 from enum import StrEnum
 
 from shipshape.models import Dimension, Exclusions, Finding, Location, Report, Severity
+from shipshape.scoring import not_graded_reason
 
 SEVERITY_HEADINGS = {
     Severity.CRITICAL: "Fix first (critical)",
@@ -157,10 +158,19 @@ def to_markdown(report: Report) -> str:
     lines = [
         f"# Shipshape report: {report.project_name}",
         "",
-        f"Grade **{report.grade}** (rough guide) · {s.python_files} Python files, "
+        (f"Grade **{report.grade}** (rough guide)" if report.grade else "**Not graded**")
+        + f" · {s.python_files} Python files, "
         f"{s.notebooks} notebooks, {s.lines_of_code:,} lines of code · "
         f"{len(report.findings)} findings",
         "",
+        *(
+            []
+            if report.grade
+            else [
+                f"Not graded: {not_graded_reason(len(report.skipped))}.",
+                "",
+            ]
+        ),
         "| Dimension | Score |",
         "|---|---|",
     ]

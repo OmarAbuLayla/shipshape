@@ -2,6 +2,7 @@
 
 import pytest
 
+from shipshape.analyzer import analyze_project
 from shipshape.checks.copies import CopiedFiles, DuplicatedPackage
 from shipshape.checks.correctness import GroupedSplitLeakage, SwallowedException
 from shipshape.checks.data_handling import ArrayNoneComparison, SilentDataSkip
@@ -17,6 +18,7 @@ from shipshape.checks.security import EnvFileNotIgnored, HardcodedSecret, _gitig
 from shipshape.checks.structure import UnusedModule
 from shipshape.checks.testing import UntestedModules
 from shipshape.checks.training import MissingEvalMode, MissingZeroGrad, TestSetSelection
+from shipshape.export import to_markdown
 from shipshape.models import Dimension, Finding, Location, Severity
 from shipshape.scoring import dimension_scores, overall_grade
 
@@ -388,6 +390,64 @@ def test_import_of_a_module_in_another_folder_is_broken(make_project: MakeProjec
         ("exp_a/main.py", 1),
         ("exp_a/main.py", 2),
     ]
+
+
+def test_places_in_a_copied_package_are_named_once(make_project: MakeProject) -> None:
+    loader = 'import pandas as pd\n\n\ndef load():\n    return pd.read_csv("/home/alice/a.csv")\n'
+    files = {"run.py": 'OUT = "/home/alice/out"\n'}
+    for pkg in ("data", "data_old"):
+        files |= {f"{pkg}/__init__.py": "", f"{pkg}/loader.py": loader, f"{pkg}/util.py": "X = 1\n"}
+    report = analyze_project(make_project(files))
+    checks = {f.check_id: f for f in report.findings}
+    assert "structure.duplicated-package" in checks
+    paths = checks["repro.hardcoded-path"]
+    assert len(paths.locations) == 3
+    assert "1 place of these is in the copied package `data_old`" in paths.message
+
+
+def test_the_same_leaky_split_in_two_files_is_one_finding(make_project: MakeProject) -> None:
+    files = {
+        "a.py": SPLIT_WITH_SUBJECTS,
+        "b.py": SPLIT_WITH_SUBJECTS.replace("subjects", "patients"),
+    }
+    (finding,) = GroupedSplitLeakage().run(make_project(files))
+    assert [(loc.path, loc.start_line) for loc in finding.locations] == [("a.py", 3), ("b.py", 3)]
+    assert "2 files also track a grouping variable" in finding.message
+
+
+def test_sampled_positions_cut_into_parts_are_a_split(make_project: MakeProject) -> None:
+    code = (
+        "import random\n\n\ndef split(n, subjects):\n"
+        "    holder = random.sample(range(n), n)\n"
+        "    return holder[:20], holder[20:]\n"
+    )
+    (finding,) = GroupedSplitLeakage().run(make_project({"split.py": code}))
+    assert [loc.start_line for loc in finding.locations] == [6]
+
+
+def test_a_script_named_after_a_package_does_not_shadow_it(make_project: MakeProject) -> None:
+    files = {
+        "codes/xgboost.py": "import xgboost as xgb\n\nmodel = xgb.XGBClassifier()\n",
+        "codes/lightgbm.py": "X = 1\n",
+        "notebooks/run.py": "import xgboost\nimport lightgbm\n",
+        "requirements.txt": "lightgbm==4.3.0\n",
+    }
+    assert BrokenLocalImport().run(make_project(files)) == []
+
+
+def test_numpy_random_scalars_are_not_arrays(make_project: MakeProject) -> None:
+    scalar = "import numpy as np\n\nnum = np.random.randint(1, 10)\nif num == None:\n    num = 0\n"
+    sized = (
+        "import numpy as np\n\nidx = np.random.randint(0, 5, size=3)\nif idx == None:\n    pass\n"
+    )
+    assert ArrayNoneComparison().run(make_project({"a.py": scalar})) == []
+    assert len(ArrayNoneComparison().run(make_project({"a.py": sized}))) == 1
+
+
+def test_a_project_without_code_is_not_graded(make_project: MakeProject) -> None:
+    report = analyze_project(make_project({"README.md": "# notes\n", "broken.py": "def (:\n"}))
+    assert report.grade == ""
+    assert "Not graded" in to_markdown(report)
 
 
 def test_scripts_that_set_up_sys_path_are_trusted(make_project: MakeProject) -> None:

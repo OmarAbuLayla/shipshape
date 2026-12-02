@@ -28,6 +28,7 @@ from shipshape.models import (
     Report,
     Severity,
 )
+from shipshape.scoring import NOT_GRADED, not_graded_reason
 
 SEVERITY_STYLE: dict[Severity, str] = {
     Severity.CRITICAL: "bold red",
@@ -69,7 +70,11 @@ def render_report(report: Report, console: Console) -> None:
         score = report.scores.get(dimension, 100)
         scorecard.add_row(dimension.value.capitalize(), _score_bar(score), f"{score:>3}")
     console.print(scorecard)
-    console.print(f"\nOverall grade: [bold]{report.grade}[/]  [grey58](rough guide)[/]\n")
+    if report.grade:
+        console.print(f"\nOverall grade: [bold]{report.grade}[/]  [grey58](rough guide)[/]\n")
+    else:
+        reason = not_graded_reason(len(report.skipped))
+        console.print(f"\nOverall grade: [bold]{NOT_GRADED}[/]  [grey58]({reason})[/]\n")
     excluded = describe_exclusions(report.exclusions)
     if excluded:
         console.print("[bold]Not included in the scores[/] (on this project's own request):")
@@ -301,7 +306,14 @@ def render_fix_run(run: FixRun, report: Report, console: Console) -> None:
         table.add_row(dimension.value.capitalize(), str(before), Text(str(after), style=style))
     console.print(table)
     for outcome in run.outcomes:
-        if not outcome.applied:
+        if outcome.partial:
+            fixed = outcome.places_before - outcome.places_left
+            console.print(
+                f"[dark_orange]Partly fixed[/] {outcome.title}: {fixed} of "
+                f"{outcome.places_before} places, {outcome.places_left} still open",
+                highlight=False,
+            )
+        elif not outcome.applied:
             console.print(f"[yellow]Skipped[/] {outcome.title}: {outcome.reason}", highlight=False)
     for delta in run.deltas:
         console.print(f"  {delta.title}: {delta.before} -> {delta.after} places", highlight=False)

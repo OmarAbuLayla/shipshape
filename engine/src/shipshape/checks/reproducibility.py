@@ -40,6 +40,7 @@ ENVIRONMENT_FILES = (
     "poetry.lock",
     "uv.lock",
 )
+DEPENDENCY_ENTRY = re.compile(r"""^\s*(?:-\s*)?["']?([a-z0-9_.-]+)\s*(?:[=<>~!\[;"',]|$)""")
 PIN_MARKERS = re.compile(r"==|~=|===|\s@\s")
 SEED_KEYWORDS = frozenset({"random_state", "seed", "generator", "rng"})
 GLOBAL_SEED_CALLS = frozenset(
@@ -329,6 +330,46 @@ def _local_modules(project: Project) -> dict[str, list[str]]:
     return found
 
 
+def _declared_names(project: Project) -> set[str]:
+    """Package names listed in requirements and environment files, lower-case.
+
+    Only list entries count (``numpy==1.26``, ``- xgboost``, ``"torch>=2"``), not keys such as
+    ``name:`` or ``channels:``.
+    """
+    names: set[str] = set()
+    for rel in project.files_matching(*ENVIRONMENT_FILES):
+        try:
+            text = (project.root / rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:  # unreadable environment file: it declares nothing we can see
+            continue
+        for line in text.lower().splitlines():
+            match = DEPENDENCY_ENTRY.match(line)
+            if match:
+                names.add(match.group(1).replace("-", "_"))
+    return names
+
+
+def _shadowed_packages(project: Project) -> set[str]:
+    """Local module names that really mean a pip package.
+
+    A file ``xgboost.py`` that itself does ``import xgboost`` is a script named after the
+    package, so ``import xgboost`` elsewhere means the package, not that file. The same goes for
+    a name the project declares as a dependency.
+    """
+    declared = _declared_names(project)
+    shadowed: set[str] = set()
+    for source in project.parsed:
+        stem = PurePosixPath(source.path).stem
+        if source.tree is None or source.is_notebook:
+            continue
+        if stem.lower() in declared or any(
+            raw.level == 0 and raw.module and raw.module.split(".")[0] == stem
+            for raw in _raw_imports(source.tree)
+        ):
+            shadowed.add(stem)
+    return shadowed
+
+
 def _reachable(folder: str, importer_dir: str) -> bool:
     """Python finds a module next to the running script, and (with ``-m``) from folders above."""
     return folder == "" or importer_dir == folder or importer_dir.startswith(folder + "/")
@@ -347,9 +388,12 @@ class BrokenLocalImport(Check):
         """Flag ``import x.py`` and imports of modules that exist only in other folders.
 
         Files inside packages, tests and files that change ``sys.path`` themselves are left
-        out: there the search path is set up on purpose.
+        out: there the search path is set up on purpose. A local file named after a pip package
+        it uses itself (or one the project declares) is not taken for the import's target.
         """
         modules = _local_modules(project)
+        for name in _shadowed_packages(project):
+            modules.pop(name, None)
         locations: list[Location] = []
         examples_found: list[str] = []
         for source in project.parsed:

@@ -156,7 +156,11 @@ export function Review({ report, scan }: { report: Report; scan: ScanSummary }) 
           <div style={{ minWidth: 0 }}>
             <h1>{report.project_name}</h1>
             <div className="meta">
-              <span title="Overall grade (rough guide)">grade <b className="mono">{report.grade}</b></span> ·{" "}
+              {report.grade ? (
+                <span title="Overall grade (rough guide)">grade <b className="mono">{report.grade}</b></span>
+              ) : (
+                <span title="No Python code could be analysed, so there is nothing to grade">not graded</span>
+              )} ·{" "}
               {plural(s.python_files, "Python file")}
               {s.notebooks ? `, ${plural(s.notebooks, "notebook")}` : ""} · {s.lines_of_code.toLocaleString()} lines ·{" "}
               {plural(report.findings.length, "finding")} · scanned {formatWhen(scan.created_at)}

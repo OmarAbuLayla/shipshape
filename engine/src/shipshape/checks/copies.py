@@ -215,3 +215,27 @@ class CopiedFiles(Check):
                 evidence=", ".join(summary[:6]).replace("`", ""),
             )
         ]
+
+
+def note_copies(findings: list[Finding]) -> None:
+    """Tell other findings which of their places are in a copied package.
+
+    When ``duplicated-package`` reports ``data`` and ``data_old``, a problem in both counts
+    twice in another finding's places. The places stay (fixes need them); the message says how
+    many are the same problem again in the copy, so the count doesn't read as twice the work.
+    """
+    copies = [
+        f.locations[1].path
+        for f in findings
+        if f.check_id == DuplicatedPackage.id and len(f.locations) == 2
+    ]
+    for finding in findings:
+        if finding.check_id == DuplicatedPackage.id:
+            continue
+        for copy in copies:
+            inside = sum(_inside(loc.path, copy) for loc in finding.locations)
+            if 0 < inside < len(finding.locations):
+                finding.message += (
+                    f" ({plural(inside, 'place')} of these {'is' if inside == 1 else 'are'} in "
+                    f"the copied package `{copy}`, the same problem again rather than a new one.)"
+                )

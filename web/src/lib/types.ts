@@ -217,6 +217,9 @@ export interface FixOutcome {
   applied: boolean;
   reason: string;
   second_round?: boolean;
+  /** Places the check flagged before and after the fixes. Missing in runs before schema 0.8. */
+  places_before?: number;
+  places_left?: number;
 }
 
 export interface CheckDelta {

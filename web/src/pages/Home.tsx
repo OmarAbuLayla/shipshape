@@ -192,7 +192,7 @@ export function Home({ llmReady, llmLabel }: { llmReady: boolean; llmLabel: stri
               <div className="meta">
                 {scan.status === "done" ? (
                   <>
-                    grade <b>{scan.grade}</b> · {scan.findings} findings{scan.explain ? " · explained" : ""}
+                    {scan.grade ? <>grade <b>{scan.grade}</b></> : "not graded"} · {scan.findings} findings{scan.explain ? " · explained" : ""}
                   </>
                 ) : (
                   scan.status

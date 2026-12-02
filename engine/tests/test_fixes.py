@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import shutil
 import subprocess
 import zipfile
@@ -13,8 +14,25 @@ from typer.testing import CliRunner
 
 from shipshape import cli
 from shipshape.analyzer import analyze_project
-from shipshape.fixes import apply_fixes, as_on_disk, project_zip, unified_patch, uses_crlf
-from shipshape.models import Edit, Explanation, Finding, FixStatus, Report
+from shipshape.fixes import (
+    _only_in_notebooks,
+    apply_fixes,
+    as_on_disk,
+    project_zip,
+    unified_patch,
+    uses_crlf,
+)
+from shipshape.models import (
+    Dimension,
+    Edit,
+    Explanation,
+    Finding,
+    FixStatus,
+    Location,
+    ProjectStats,
+    Report,
+    Severity,
+)
 from shipshape.project import Project
 
 from .conftest import MakeProject
@@ -92,6 +110,45 @@ def test_colliding_fix_is_skipped_with_a_reason(make_project: MakeProject) -> No
     applied, skipped = result.run.outcomes
     assert applied.applied and not skipped.applied
     assert "does not appear" in skipped.reason
+
+
+def test_a_fix_for_some_places_is_partial(make_project: MakeProject) -> None:
+    cell = {"cell_type": "code", "source": ['P = "/home/alice/x.csv"\n'], "metadata": {}}
+    notebook = {"cells": [cell | {"outputs": []}], "metadata": {}, "nbformat": 4}
+    project = make_project({"paths.py": PATHS, "nb.ipynb": json.dumps(notebook)})
+    report = analyze_project(project)
+    paths = _only(report, "repro.hardcoded-path")
+    report.findings[paths] = _with_fix(report.findings[paths], *PATH_FIX)
+
+    (outcome,) = apply_fixes(project, report, [paths]).run.outcomes
+
+    # Shipshape doesn't edit notebooks yet, so the notebook's path is still there.
+    assert outcome.applied and outcome.partial
+    assert (outcome.places_before, outcome.places_left) == (3, 1)
+
+
+def test_leftovers_in_notebooks_are_named() -> None:
+    def report(*paths: str) -> Report:
+        finding = Finding(
+            check_id="repro.missing-seed",
+            title="t",
+            severity=Severity.MAJOR,
+            dimension=Dimension.REPRODUCIBILITY,
+            concept="c",
+            message="m",
+            locations=[Location(path=p, start_line=1) for p in paths],
+        )
+        return Report(
+            engine_version="0",
+            project_name="p",
+            stats=ProjectStats(python_files=0, notebooks=1, lines_of_code=1),
+            findings=[finding],
+        )
+
+    assert _only_in_notebooks(report("a.ipynb"), "repro.missing-seed") == "`a.ipynb`"
+    both = _only_in_notebooks(report("b.ipynb", "a.ipynb"), "repro.missing-seed")
+    assert both == "`a.ipynb` and `b.ipynb`"
+    assert _only_in_notebooks(report("a.ipynb", "b.py"), "repro.missing-seed") == ""
 
 
 def test_finding_without_verified_fix_is_skipped(make_project: MakeProject) -> None:

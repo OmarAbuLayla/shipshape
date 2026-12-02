@@ -235,6 +235,13 @@ class FixOutcome(BaseModel):
     applied: bool
     reason: str = ""  # why it was skipped, or how a second round applied it
     second_round: bool = False  # regenerated against the fixed code after a collision
+    places_before: int = 0  # places the check flagged before any fix
+    places_left: int = 0  # places it still flags after all fixes (applied but not all fixed)
+
+    @property
+    def partial(self) -> bool:
+        """Applied, but the check still flags some places afterwards."""
+        return self.applied and self.places_left > 0
 
 
 class CheckDelta(BaseModel):

@@ -29,7 +29,7 @@ from shipshape.llm.context import FindingContext, Redactions
 from shipshape.llm.validate import FixRejectedError, ValidatedFix, validate_fix
 from shipshape.models import Dimension, Edit, Finding, Location, Report, Severity
 from shipshape.project import Project
-from shipshape.scoring import GRADES, PENALTY
+from shipshape.scoring import GRADES, NOT_GRADED, PENALTY, not_graded_reason
 from shipshape.viewer import render_map_html
 
 DEFAULT_MAX_FINDINGS = 50
@@ -113,8 +113,13 @@ def _score_lines(report: Report) -> list[str]:
 def report_text(report: Report, max_findings: int = DEFAULT_MAX_FINDINGS) -> str:
     """A compact, plain-text report for an assistant to read and explain."""
     s = report.stats
+    if report.grade:
+        headline = f"grade {report.grade} (rough guide)."
+    else:
+        reason = not_graded_reason(len(report.skipped))
+        headline = f"{NOT_GRADED}: {reason}."
     lines = [
-        f"Shipshape report for {report.project_name}: grade {report.grade} (rough guide).",
+        f"Shipshape report for {report.project_name}: {headline}",
         f"{s.python_files} Python files, {s.notebooks} notebooks, {s.lines_of_code} lines of "
         f"code, {len(report.findings)} findings.",
         *_score_lines(report),
