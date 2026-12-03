@@ -53,13 +53,25 @@ from shipshape.mining import (
     save_run,
     search_github,
 )
+from shipshape.mining_judge import (
+    SPOT_CHECK,
+    AIJudgement,
+    Static,
+    judge_sheet,
+    judged_rows,
+    judgements_path,
+    load_judgements,
+    spot_check,
+    static_misses,
+    store,
+)
+from shipshape.mining_judge import agreement as judge_agreement
 from shipshape.mining_scan import (
     MINED_CACHE,
     PER_TOPIC,
     Outcome,
     cases_path,
     load_cases,
-    outcome_table,
     save_cases,
     scan_case,
     select,
@@ -519,32 +531,108 @@ def mine_scan(
 
 @corpus_app.command("mine-report")
 def mine_report(manifest: ManifestOption = DEFAULT_MANIFEST) -> None:
-    """How many mined fixes each topic's checks caught, missed or still flag."""
+    """How many mined fixes each topic's checks caught, counting only fixes judged real."""
     console = Console()
     try:
         cases = load_cases(cases_path(manifest))
+        judgements = load_judgements(judgements_path(manifest))
     except CorpusError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
     if not cases:
         console.print("No cases yet; run `shipshape corpus mine-scan` first.")
         return
-    table = Table(title="Mined fixes: before and after scans (not yet judged)")
+    shown = [o for o in Outcome if o is not Outcome.FAILED]
+    table = Table(title="Mined fixes judged real: before and after scans")
     table.add_column("Topic")
-    for outcome in Outcome:
-        table.add_column(outcome.value, justify="right", style=OUTCOME_STYLE[outcome])
+    table.add_column("Real / judged", justify="right")
+    for column in shown:
+        table.add_column(column.value, justify="right", style=OUTCOME_STYLE[column])
     totals = dict.fromkeys(Outcome, 0)
-    for topic, counts in outcome_table(cases).items():
-        if not any(counts.values()):
-            continue
-        table.add_row(topic, *(str(counts[o]) for o in Outcome))
-        for outcome, count in counts.items():
+    real = judged = 0
+    for row in judged_rows(cases, judgements):
+        table.add_row(row.topic, f"{row.real}/{row.judged}", *(str(row.outcomes[o]) for o in shown))
+        real, judged = real + row.real, judged + row.judged
+        for outcome, count in row.outcomes.items():
             totals[outcome] += count
-    table.add_row("all", *(str(totals[o]) for o in Outcome), style="bold")
+    table.add_row("all", f"{real}/{judged}", *(str(totals[o]) for o in shown), style="bold")
     console.print(table)
-    scanned = totals[Outcome.CAUGHT] + totals[Outcome.MISSED] + totals[Outcome.STILL_FLAGGED]
+    with_rule = totals[Outcome.CAUGHT] + totals[Outcome.MISSED] + totals[Outcome.STILL_FLAGGED]
     console.print(
-        f"Caught {totals[Outcome.CAUGHT]} of {scanned} scanned fixes with a rule;"
-        f" {totals[Outcome.NO_RULE]} more have no rule yet. Not judged yet: only fixes"
-        " judged real will count."
+        f"Shipshape caught {totals[Outcome.CAUGHT]} of {with_rule} real bug fixes that have a"
+        f" rule; {totals[Outcome.NO_RULE]} more real fixes have no rule yet."
+        f" {len(cases) - judged} of {len(cases)} cases are not judged."
     )
+    agree, compared = judge_agreement(judgements)
+    if compared:
+        console.print(f"A person checked {compared} AI judgements and agreed with {agree}.")
+    misses = static_misses(cases, judgements)
+    if misses:
+        levels = list(Static)
+        ideas = Table(title="Real bugs missed, by whether a static check could find them")
+        ideas.add_column("Topic")
+        for level in levels:
+            ideas.add_column(level.value, justify="right")
+        for topic in sorted({t for t, _ in misses}):
+            ideas.add_row(topic, *(str(misses[(topic, lvl)]) for lvl in levels))
+        console.print(ideas)
+
+
+@corpus_app.command("mine-export")
+def mine_export(
+    out: Annotated[Path, typer.Argument(help="Folder for the judging sheets.")],
+    manifest: ManifestOption = DEFAULT_MANIFEST,
+    size: Annotated[int, typer.Option("--size", help="Cases per sheet.")] = 20,
+    spot: Annotated[
+        bool, typer.Option("--spot", help="Only the seeded spot-check sample for a person.")
+    ] = False,
+) -> None:
+    """Write Markdown sheets with each case's commit message and diff, for judging.
+
+    Sheets show what the commit changed, never what Shipshape found, so judges are not
+    swayed by it. They contain other people's code: keep them out of git.
+    """
+    console = Console()
+    try:
+        loaded = load_manifest(manifest)
+        cases = load_cases(cases_path(manifest))
+        messages = {c.key: c.message for c in load_run(candidates_path(manifest)).candidates}
+        if spot:
+            keys = set(spot_check(load_judgements(judgements_path(manifest)), SPOT_CHECK))
+            cases = [c for c in cases if c.key in keys]
+    except CorpusError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    out.mkdir(parents=True, exist_ok=True)
+    cache = loaded.cache / MINED_CACHE
+    for number, start in enumerate(range(0, len(cases), size), start=1):
+        sheet = judge_sheet(cases[start : start + size], cache, messages)
+        (out / f"sheet-{number}.md").write_text(sheet, encoding="utf-8")
+    console.print(f"{len(cases)} cases in {out}.")
+
+
+@corpus_app.command("mine-import")
+def mine_import(
+    answers: Annotated[Path, typer.Argument(help="JSON list of judgements.")],
+    manifest: ManifestOption = DEFAULT_MANIFEST,
+    person: Annotated[
+        bool, typer.Option("--person", help="These are a person's judgements, not an AI's.")
+    ] = False,
+) -> None:
+    """Store judgements (key, real y/n/?, static yes/maybe/no, bug, reason).
+
+    An AI judgement never replaces a person's; a person's keeps the AI's beside it.
+    """
+    console = Console()
+    try:
+        cases = load_cases(cases_path(manifest))
+        try:
+            parsed = TypeAdapter(list[AIJudgement]).validate_json(answers.read_bytes())
+        except (OSError, ValidationError) as exc:
+            raise CorpusError(f"cannot read the judgements {answers}: {exc}") from exc
+        judge = Labeller.PERSON if person else Labeller.AI
+        stored, skipped = store(judgements_path(manifest), parsed, cases, judge)
+    except CorpusError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    console.print(f"Stored {stored} judgements; skipped {skipped}.")

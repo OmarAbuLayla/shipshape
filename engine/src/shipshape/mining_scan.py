@@ -158,6 +158,35 @@ def _case(candidate: Candidate, outcome: Outcome, **extra: object) -> MinedCase:
     )
 
 
+def has_commits(folder: Path, *shas: str) -> bool:
+    """Whether ``folder`` is a git checkout that holds all of these commits."""
+    if not (folder / ".git").exists():
+        return False
+    return all(
+        _git(["cat-file", "-e", f"{sha}^{{commit}}"], folder).returncode == 0 for sha in shas
+    )
+
+
+def fetch_fix(name: str, url: str, commit: str, cache: Path, remote: str | None = None) -> Path:
+    """Check out ``commit`` in ``cache/name`` with its parent fetched too; returns the folder.
+
+    Raises :class:`MiningError` if the repository cannot be fetched.
+    """
+    project = CorpusProject(
+        name=name,
+        url=url,
+        commit=commit,
+        category=Category.STUDENT,  # not used: mined repositories are never summarised
+        licence="none",
+    )
+    fetched = fetch_project(project, cache, remote)
+    if fetched.status is FetchStatus.FAILED:
+        raise MiningError(fetched.detail)
+    folder = cache / name
+    deepen(folder, commit, 2, remote)
+    return folder
+
+
 def scan_case(candidate: Candidate, cache: Path, remote: str | None = None) -> MinedCase:
     """Fetch a fix and its parent into ``cache``, scan both, and compare the relevant places.
 
@@ -166,19 +195,8 @@ def scan_case(candidate: Candidate, cache: Path, remote: str | None = None) -> M
     """
     if not candidate.checks:
         return _case(candidate, Outcome.NO_RULE)
-    project = CorpusProject(
-        name=candidate.project,
-        url=candidate.url,
-        commit=candidate.commit,
-        category=Category.STUDENT,  # not used: mined repositories are never summarised
-        licence=candidate.licence or "none",
-    )
     try:
-        fetched = fetch_project(project, cache, remote)
-        if fetched.status is FetchStatus.FAILED:
-            raise MiningError(fetched.detail)
-        folder = cache / candidate.project
-        deepen(folder, candidate.commit, 2, remote)
+        folder = fetch_fix(candidate.project, candidate.url, candidate.commit, cache, remote)
         _checkout(folder, candidate.parent, remote)
         before = relevant(analyze(folder), candidate.checks, candidate.files)
         _checkout(folder, candidate.commit, remote)

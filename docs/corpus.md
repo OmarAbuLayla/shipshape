@@ -106,3 +106,12 @@ shipshape corpus mine-report                # caught, missed, still flagged, per
 `mine-scan` takes every corpus candidate plus a seeded draw of GitHub ones, up to ten per topic and one per repository. Each fix and the commit before it are fetched into `_mined/` in the corpus cache (code and config files only, nothing run) and scanned. Only the places of the topic's checks in the files the fix changed, or about the whole project, count. If any were flagged before and fewer after, the fix was **caught**. If nothing was flagged before, the bug was **missed**. If as many places are flagged after as before, the case is **still flagged**, and a person has to look. Topics with no check yet are **no rule** and are not scanned. Cases are written to `mining/cases.json` after each one, and a rerun skips cases already scanned with this engine version.
 
 None of this says whether a commit really fixed a bug. That is judged separately, and only fixes judged real count toward "caught X of Y".
+
+```bash
+shipshape corpus mine-export sheets/             # Markdown sheets: commit message and diff per case
+shipshape corpus mine-import answers.json        # store AI judgements
+shipshape corpus mine-export spot/ --spot        # ten cases for a person to check
+shipshape corpus mine-import mine.json --person  # a person's judgements win
+```
+
+A judge decides for each case whether the commit really fixes that kind of bug (`y`, `n` or `?`), whether a static check could have found the bug in the code before the fix (`yes`, `maybe` or `no`), and what the bug was. Sheets show the commit and its diff, never Shipshape's outcome, so the judgement can't lean on it. Notebook noise (run counters, outputs, images) is left out of the diffs. Sheets contain other people's code, so keep them out of git. AI judges go first and a person checks a seeded sample, half from the AI's "yes" verdicts. A person's verdict wins, and the AI's stays beside it, so `mine-report` can show how often the two agree. `mine-report` then counts only fixes judged real and lists the real bugs Shipshape missed by how detectable they are, which is the input for new rules.
