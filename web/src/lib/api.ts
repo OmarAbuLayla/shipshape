@@ -1,6 +1,18 @@
 // Thin, typed wrapper around the local Shipshape API.
 
-import type { AgentState, FixRun, Health, Lesson, Profile, Report, ScanSummary, SourceText } from "./types";
+import type {
+  AgentState,
+  CorpusItem,
+  CorpusStatus,
+  FixRun,
+  Health,
+  Lesson,
+  Profile,
+  Report,
+  ScanSummary,
+  SourceText,
+  Verdict,
+} from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -61,6 +73,14 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({}),
+    }),
+  corpus: () => request<CorpusStatus>("/api/corpus"),
+  corpusItem: (index: number) => request<CorpusItem>(`/api/corpus/items/${index}`),
+  label: (index: number, verdict: Verdict, note: string) =>
+    request<CorpusStatus>("/api/corpus/labels", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ index, verdict, note }),
     }),
   scanUpload: (file: File, explain: boolean, maxFindings: number) => {
     const form = new FormData();

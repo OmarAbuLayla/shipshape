@@ -3,7 +3,9 @@ import { Link, NavLink, Route, Routes } from "react-router-dom";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Moon, Sun } from "./components/icons";
 import { providerName } from "./lib/format";
-import { useHealth, useTheme } from "./lib/hooks";
+import { api } from "./lib/api";
+import { useHealth, useLoad, useTheme } from "./lib/hooks";
+import { CorpusPage } from "./pages/CorpusPage";
 import { FixesPage } from "./pages/FixesPage";
 import { AgentPage } from "./pages/AgentPage";
 import { History } from "./pages/History";
@@ -16,6 +18,8 @@ export function App() {
   const [theme, toggleTheme] = useTheme();
   const health = useHealth();
   const llm = health.data?.llm;
+  // The Corpus page is for measuring Shipshape itself; it only appears with a local sample.
+  const corpus = useLoad(() => api.corpus(), []);
 
   return (
     <div className="shell">
@@ -32,6 +36,7 @@ export function App() {
           <NavLink to="/history">History</NavLink>
           <NavLink to="/lessons">Lessons</NavLink>
           <NavLink to="/profile">Profile</NavLink>
+          {corpus.data?.available && <NavLink to="/corpus">Corpus</NavLink>}
         </nav>
         <div className="right">
           {health.error ? (
@@ -66,6 +71,7 @@ export function App() {
           <Route path="/lessons" element={<Lessons />} />
           <Route path="/profile" element={<Profile />} />
           <Route path="/lessons/:slug" element={<Lessons />} />
+          <Route path="/corpus" element={<CorpusPage />} />
           <Route
             path="*"
             element={

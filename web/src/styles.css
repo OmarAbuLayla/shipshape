@@ -692,3 +692,33 @@ button.concept:hover { border-color: var(--accent); }
   .topbar .right .llm-pill { display: none; }
 }
 .agent h2 .small { font-size: 13px; font-weight: 400; }
+
+/* Corpus labelling */
+.corpus-progress { height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; margin-top: 16px; }
+.corpus-progress span { display: block; height: 100%; background: var(--accent); transition: width 0.2s; }
+.corpus-item { display: grid; gap: 12px; margin-top: 16px; padding: 20px; }
+.corpus-item h2 { font-size: 20px; }
+.corpus-item p { margin: 0; }
+.corpus-meta { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.corpus-count { margin-left: auto; }
+.corpus-where { color: var(--muted); }
+.corpus-code {
+  margin: 0; padding: 10px 0; border-radius: var(--radius-md); background: var(--surface-2);
+  font-size: 13px; line-height: 1.55; overflow-x: auto;
+}
+.corpus-code .ln { display: block; padding: 0 12px 0 0; white-space: pre; }
+.corpus-code .ln.hit { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.corpus-code .num { display: inline-block; width: 4.5ch; margin-right: 12px; text-align: right; color: var(--faint); user-select: none; }
+.corpus-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.corpus-actions kbd {
+  font-family: var(--font-mono); font-size: 11px; padding: 1px 5px; margin-left: 4px;
+  border: 1px solid currentColor; border-radius: 4px; opacity: 0.6;
+}
+.corpus-nav { margin-left: auto; display: flex; gap: 4px; }
+.corpus-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.corpus-table th, .corpus-table td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.corpus-table th { font-size: 12px; color: var(--muted); font-weight: 600; }
+@media (max-width: 720px) {
+  .corpus-nav { margin-left: 0; }
+  .corpus-table th:nth-child(3), .corpus-table td:nth-child(3) { display: none; }
+}

@@ -36,6 +36,7 @@ from shipshape_api.agent_jobs import (
     default_tool_client,
     forget_agent,
 )
+from shipshape_api.corpus import corpus_router, default_manifest
 from shipshape_api.fixes import FixRequest, FixRunResponse
 from shipshape_api.jobs import ClientFactory, ScanJob, ScanRunner, default_client_factory
 from shipshape_api.profile import Profile, build_profile
@@ -111,8 +112,12 @@ def create_app(
     client_factory: ClientFactory = default_client_factory,
     web_dist: Path | None = None,
     tool_client_factory: ToolClientFactory = default_tool_client,
+    corpus_manifest: Path | None = None,
 ) -> FastAPI:
-    """Build the app. Tests pass a temporary ``data_dir`` and a fake ``client_factory``."""
+    """Build the app. Tests pass a temporary ``data_dir`` and a fake ``client_factory``.
+
+    ``corpus_manifest`` enables corpus labelling (default: the git-ignored local corpus).
+    """
     data_dir = data_dir or default_data_dir()
     store = ScanStore(data_dir / "scans.sqlite3")
     runner = ScanRunner(store, client_factory)
@@ -366,6 +371,8 @@ def create_app(
             raise HTTPException(404, "No such scan.")
         fixes.forget(data_dir, scan_id)
         forget_agent(data_dir, scan_id)
+
+    app.include_router(corpus_router(corpus_manifest or default_manifest(REPO_ROOT)))
 
     dist = (web_dist or REPO_ROOT / "web" / "dist").resolve()
     if (dist / "index.html").is_file():

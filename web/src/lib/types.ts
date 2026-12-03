@@ -320,3 +320,40 @@ export const DIMENSIONS: Dimension[] = [
   "security",
 ];
 export const SEVERITIES: Severity[] = ["critical", "major", "minor"];
+
+// Corpus labelling (only when a local corpus sample exists)
+export type Verdict = "y" | "n" | "i" | "?";
+
+export interface CheckProgress {
+  check_id: string;
+  sampled: number;
+  labelled: number;
+  precision: number | null;
+  verdict: string;
+}
+
+export interface CorpusStatus {
+  available: boolean;
+  scan: string;
+  total: number;
+  labelled: number;
+  next_index: number | null;
+  checks: CheckProgress[];
+}
+
+export interface CorpusItem {
+  index: number;
+  total: number;
+  project: string;
+  category: string;
+  check_id: string;
+  title: string;
+  message: string;
+  evidence: string;
+  path: string;
+  cell: number | null;
+  start_line: number | null;
+  lines: { number: number; text: string }[];
+  verdict: Verdict | null;
+  note: string;
+}
