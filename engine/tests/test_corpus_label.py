@@ -237,5 +237,5 @@ def test_review_queue_has_every_doubt_and_a_spot_check_of_real_ones() -> None:
     queue = review_queue(Sample(scan="v1", items=items), labels)
 
     assert {0, 10, 20, 30} <= set(queue)
-    assert len(queue) == 4 + SPOT_CHECK and queue == sorted(queue)
+    assert len(queue) == 4 + SPOT_CHECK and queue == sorted(queue)  # fewer doubts than the cap
     assert review_queue(Sample(scan="v1", items=items), labels) == queue

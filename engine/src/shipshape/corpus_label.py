@@ -117,10 +117,14 @@ def _place_id(location: Location) -> str:
 def _candidates(reports: dict[str, Report]) -> dict[str, dict[str, list[SampleItem]]]:
     """check id -> project -> every flagged place, in report order."""
     found: dict[str, dict[str, list[SampleItem]]] = defaultdict(lambda: defaultdict(list))
+    seen: set[str] = set()
     for project, report in sorted(reports.items()):
         for finding in report.findings:
             for location in finding.locations:
-                found[finding.check_id][project].append(_item(project, finding, location))
+                item = _item(project, finding, location)
+                if item.key not in seen:  # one place can be listed by two findings
+                    seen.add(item.key)
+                    found[finding.check_id][project].append(item)
     return found
 
 
@@ -469,15 +473,18 @@ def import_ai_labels(
     return stored, skipped
 
 
-SPOT_CHECK = 20  # AI "real problem" labels a person checks, besides every other AI verdict
+# What a person checks after AI labelling: random AI "real problem" verdicts, and random
+# other verdicts (false alarm, intended, can't tell), which decide what changes in a check.
+SPOT_CHECK = 20
+SPOT_OTHER = 30
 
 
 def review_queue(sample: Sample, labels: dict[str, Label]) -> list[int]:
     """Sample indexes a person should look at after AI labelling, in sample order.
 
-    Every AI verdict other than "real problem" (those decide what changes in a check), plus
-    a fixed random :data:`SPOT_CHECK` of the AI's "real problem" verdicts, to measure how
-    often a person agrees with the AI.
+    A fixed random :data:`SPOT_CHECK` of the AI's "real problem" verdicts and
+    :data:`SPOT_OTHER` of its other verdicts, to measure how often a person agrees with the
+    AI on both kinds. The draw is the same every time.
     """
     rng = random.Random(f"{SEED}:review")
     real: list[int] = []
@@ -488,7 +495,8 @@ def review_queue(sample: Sample, labels: dict[str, Label]) -> list[int]:
             continue
         (real if label.ai_verdict is Verdict.REAL else other).append(index)
     spot = rng.sample(real, min(SPOT_CHECK, len(real)))
-    return sorted(other + spot)
+    doubts = rng.sample(other, min(SPOT_OTHER, len(other)))
+    return sorted(doubts + spot)
 
 
 @dataclass(frozen=True)
