@@ -82,3 +82,17 @@ shipshape corpus report                          # precision per check so far
 The sample is drawn once, with a fixed seed, from the latest scan and kept as `sample.json` next to the manifest. Each place is labelled real problem (`y`), false alarm (`n`), intended by the author (`i`) or can't tell (`?`); labels go to `labels.yaml`, keyed by project, check and stable location id, so they stay attached to the right place when the engine changes.
 
 The report shows precision (real out of real plus false alarms) with a Wilson 95% interval, which stays honest with only ten labels: ten out of ten still means "at least about 72%". Verdicts: *keep* (interval starts at 70% or higher), *look at* (the interval straddles 80%: label more), *fix* (clearly below 80%), *drop* (below 50% even at best) and *more labels*. ", ask" is added when many places were intended, meaning the finding should read as a question.
+
+### Bug mining
+
+Precision says how often a finding is right, not how many real bugs Shipshape misses. Commit history helps there: a developer who wrote "fix data leakage" or "set the random seed" has said where a real bug was.
+
+```bash
+shipshape corpus mine                  # candidates in mining/candidates.json next to the manifest
+shipshape corpus mine --depth 500      # look through fewer commits per project
+shipshape corpus mine --github         # also GitHub's public commit search (needs gh)
+```
+
+`mine` fetches each project's history up to its pinned commit (commits and trees only, no file contents, nothing run) and keeps commits that change Python code or notebooks and whose message names a topic: leakage, split, seed, eval-mode, zero-grad, test-set, preprocessing or shuffle. Each topic lists the checks meant to catch it; preprocessing and shuffle have none yet, so every real fix of those is a miss and an idea for a rule. Obvious noise is filtered out (memory leaks, string splits, colour normalising), but commit messages stay noisy, so each candidate is judged before it counts. Clean controls are skipped unless `--include-clean` is given, since their fixes are about a library, not an analysis.
+
+The corpus projects' own histories are short (about 1,350 commits across 36 projects), so `--github` adds commits from GitHub's commit search with phrases such as "fix data leakage" or "split by patient". Only public, non-fork Python or notebook repositories count, at most two commits from each, and only commits that modify code. Their changed files come from the API, so nothing is cloned at this step, and authors' names and emails are not kept. Topics are matched in a commit's subject and first paragraph only, since long messages mention leakage or seeds in passing.

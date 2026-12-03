@@ -41,6 +41,17 @@ from shipshape.corpus_scan import (
     results_dir,
     scan_corpus,
 )
+from shipshape.mining import (
+    DEPTH,
+    GITHUB_QUERIES,
+    TOPICS,
+    candidates_path,
+    mine_corpus,
+    patient,
+    run_gh,
+    save_run,
+    search_github,
+)
 
 DEFAULT_MANIFEST = Path("local/corpus/manifest.yaml")
 
@@ -363,3 +374,79 @@ def import_labels(
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
     console.print(f"Stored {stored} AI labels; skipped {skipped} that did not match the sample.")
+
+
+@corpus_app.command("mine")
+def mine(
+    manifest: ManifestOption = DEFAULT_MANIFEST,
+    depth: Annotated[
+        int, typer.Option("--depth", help="Commits of history to look through per project.")
+    ] = DEPTH,
+    only: Annotated[
+        list[str] | None, typer.Option("--only", help="Mine only this project (repeatable).")
+    ] = None,
+    include_clean: Annotated[
+        bool, typer.Option("--include-clean", help="Mine the clean controls too.")
+    ] = False,
+    github: Annotated[
+        bool,
+        typer.Option("--github", help="Also search GitHub's public commits (needs `gh`)."),
+    ] = False,
+    per_query: Annotated[
+        int, typer.Option("--per-query", help="Search results read per GitHub query.")
+    ] = 100,
+) -> None:
+    """Find commits whose message says they fix a bug Shipshape cares about.
+
+    Fetches each project's history (commits and trees, no file contents), searches the commit
+    messages and writes the candidates to ``mining/candidates.json`` next to the manifest.
+    Nothing in the projects is run.
+    """
+    console = Console()
+    try:
+        loaded = load_manifest(manifest)
+        console.print(f"Mining up to {depth} commits per project; this fetches history once.")
+        run = mine_corpus(loaded, depth, only, include_clean)
+        if github:
+            console.print(f"Searching GitHub with {len(GITHUB_QUERIES)} queries (a few minutes).")
+            exclude = {p.url.removesuffix(".git") for p in loaded.projects}
+            found, failed = search_github(
+                gh=patient(run_gh),
+                per_query=per_query,
+                exclude=exclude,
+                progress=lambda query, so_far: console.print(
+                    f"[grey58]  {query!r} ({so_far} candidates so far)[/]", highlight=False
+                ),
+            )
+            run.candidates.extend(found)
+            run.skipped.update({f"GitHub search {q!r}": why for q, why in failed.items()})
+            run.github_queries = list(GITHUB_QUERIES)
+    except CorpusError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    out = candidates_path(manifest)
+    save_run(run, out)
+
+    table = Table(title="Candidate bug fixes by topic")
+    table.add_column("Topic")
+    table.add_column("Commits", justify="right")
+    table.add_column("From GitHub", justify="right")
+    table.add_column("Projects", justify="right")
+    table.add_column("Meant to be caught by")
+    for topic in TOPICS:
+        hits = [c for c in run.candidates if topic.name in c.topics]
+        table.add_row(
+            topic.name,
+            str(len(hits)),
+            str(sum(c.source == "github" for c in hits)),
+            str(len({c.project for c in hits})),
+            ", ".join(topic.checks) or "[grey58]no rule yet[/]",
+        )
+    console.print(table)
+    commits = sum(run.searched.values())
+    console.print(
+        f"{len(run.candidates)} candidates ({commits} corpus commits in {len(run.searched)}"
+        f" projects, plus {len(run.github_queries)} GitHub searches); written to {out}."
+    )
+    for name, reason in run.skipped.items():
+        console.print(f"[grey58]skipped {name}: {reason}[/]", highlight=False)
