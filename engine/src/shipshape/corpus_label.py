@@ -73,8 +73,19 @@ class Verdict(StrEnum):
     UNSURE = "?"  # can't tell from what Shipshape shows
 
 
+class Labeller(StrEnum):
+    """Who gave the current verdict."""
+
+    PERSON = "person"
+    AI = "ai"
+
+
 class Label(BaseModel):
-    """One person's verdict on one place."""
+    """The verdict on one place, by a person or an AI labeller.
+
+    An AI's verdict and reason stay in ``ai_verdict`` and ``ai_reason`` when a person later
+    labels the same place, so the two can be compared (see :func:`agreement`).
+    """
 
     project: str
     check_id: str
@@ -83,6 +94,9 @@ class Label(BaseModel):
     note: str = ""
     engine_version: str = ""
     labelled_on: str = ""  # ISO date
+    labeller: Labeller = Labeller.PERSON
+    ai_verdict: Verdict | None = None
+    ai_reason: str = ""
 
     @property
     def key(self) -> str:
@@ -235,11 +249,23 @@ def load_labels(path: Path) -> dict[str, Label]:
 
 
 def save_label(path: Path, label: Label) -> None:
-    """Add or replace one label (by key) and write the file sorted, so diffs stay small."""
+    """Add or replace one label (by key) and write the file sorted, so diffs stay small.
+
+    A person's label keeps the AI verdict and reason already stored for that place.
+    """
     labels = load_labels(path)
     if not label.labelled_on:
         label = label.model_copy(update={"labelled_on": date.today().isoformat()})
+    earlier = labels.get(label.key)
+    if earlier is not None and label.labeller is Labeller.PERSON and label.ai_verdict is None:
+        label = label.model_copy(
+            update={"ai_verdict": earlier.ai_verdict, "ai_reason": earlier.ai_reason}
+        )
     labels[label.key] = label
+    _write_labels(path, labels)
+
+
+def _write_labels(path: Path, labels: dict[str, Label]) -> None:
     entries = [labels[k].model_dump(mode="json") for k in sorted(labels)]
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="") as file:
@@ -390,3 +416,99 @@ def precision_rows(sample: Sample, labels: dict[str, Label]) -> list[PrecisionRo
 def next_unlabelled(sample: Sample, labels: dict[str, Label]) -> SampleItem | None:
     """The first place in the queue without a label."""
     return next((item for item in sample.items if item.key not in labels), None)
+
+
+class AIVerdict(BaseModel):
+    """One AI labeller's answer for the place at ``index`` in the sample."""
+
+    index: int = Field(ge=0)
+    location_id: str  # repeated, so an answer for the wrong place is caught
+    verdict: Verdict
+    reason: str = ""
+
+
+def import_ai_labels(
+    path: Path, sample: Sample, answers: list[AIVerdict], engine_version: str
+) -> tuple[int, int]:
+    """Store AI verdicts as labels; returns (stored, skipped).
+
+    A place a person has already labelled keeps that label (the AI verdict is added beside
+    it). Answers whose index or location id don't match the sample are skipped.
+    """
+    labels = load_labels(path)
+    stored = skipped = 0
+    today = date.today().isoformat()
+    for answer in answers:
+        if answer.index >= len(sample.items):
+            skipped += 1
+            continue
+        item = sample.items[answer.index]
+        if item.location_id != answer.location_id:
+            skipped += 1
+            continue
+        reason = answer.reason.strip()
+        earlier = labels.get(item.key)
+        if earlier is not None and earlier.labeller is Labeller.PERSON:
+            labels[item.key] = earlier.model_copy(
+                update={"ai_verdict": answer.verdict, "ai_reason": reason}
+            )
+        else:
+            labels[item.key] = Label(
+                project=item.project,
+                check_id=item.check_id,
+                location_id=item.location_id,
+                verdict=answer.verdict,
+                engine_version=engine_version,
+                labelled_on=today,
+                labeller=Labeller.AI,
+                ai_verdict=answer.verdict,
+                ai_reason=reason,
+            )
+        stored += 1
+    _write_labels(path, labels)
+    return stored, skipped
+
+
+SPOT_CHECK = 20  # AI "real problem" labels a person checks, besides every other AI verdict
+
+
+def review_queue(sample: Sample, labels: dict[str, Label]) -> list[int]:
+    """Sample indexes a person should look at after AI labelling, in sample order.
+
+    Every AI verdict other than "real problem" (those decide what changes in a check), plus
+    a fixed random :data:`SPOT_CHECK` of the AI's "real problem" verdicts, to measure how
+    often a person agrees with the AI.
+    """
+    rng = random.Random(f"{SEED}:review")
+    real: list[int] = []
+    other: list[int] = []
+    for index, item in enumerate(sample.items):
+        label = labels.get(item.key)
+        if label is None or label.ai_verdict is None:
+            continue
+        (real if label.ai_verdict is Verdict.REAL else other).append(index)
+    spot = rng.sample(real, min(SPOT_CHECK, len(real)))
+    return sorted(other + spot)
+
+
+@dataclass(frozen=True)
+class Agreement:
+    """How often a person agreed with the AI on the places both labelled."""
+
+    compared: int
+    agreed: int
+
+    @property
+    def share(self) -> float | None:
+        """Agreed out of compared."""
+        return self.agreed / self.compared if self.compared else None
+
+
+def agreement(labels: dict[str, Label]) -> Agreement:
+    """Person versus AI, over places that have both a person's label and an AI verdict."""
+    both = [
+        label
+        for label in labels.values()
+        if label.labeller is Labeller.PERSON and label.ai_verdict is not None
+    ]
+    return Agreement(len(both), sum(label.verdict is label.ai_verdict for label in both))

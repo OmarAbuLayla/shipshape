@@ -16,6 +16,7 @@ from shipshape import __version__ as engine_version
 from shipshape.corpus import CorpusError, load_manifest
 from shipshape.corpus_label import (
     Label,
+    Labeller,
     Sample,
     Verdict,
     code_context,
@@ -23,6 +24,7 @@ from shipshape.corpus_label import (
     load_labels,
     load_sample,
     precision_rows,
+    review_queue,
     sample_path,
     save_label,
 )
@@ -51,8 +53,11 @@ class CorpusStatus(BaseModel):
     scan: str = ""
     total: int = 0
     labelled: int = 0
-    next_index: int | None = None  # first unlabelled place, None when all are done
+    next_index: int | None = None  # where to go next; None when nothing is left
     checks: list[CheckProgress] = Field(default_factory=list)
+    # After AI labelling: the places a person should check, and how many they have.
+    review: list[int] = Field(default_factory=list)
+    reviewed: int = 0
 
 
 class ContextLine(BaseModel):
@@ -87,6 +92,9 @@ class CorpusItem(BaseModel):
     lines: list[ContextLine]
     verdict: Verdict | None = None
     note: str = ""
+    labeller: Labeller | None = None
+    ai_verdict: Verdict | None = None
+    ai_reason: str = ""
 
 
 def corpus_router(manifest_path: Path) -> APIRouter:
@@ -112,12 +120,26 @@ def corpus_router(manifest_path: Path) -> APIRouter:
         current = labels()
         keys = [item.key for item in sample.items]
         rows = precision_rows(sample, {k: v for k, v in current.items() if k in set(keys)})
+        review = review_queue(sample, current)
+
+        def by_person(index: int) -> bool:
+            label = current.get(keys[index])
+            return label is not None and label.labeller is Labeller.PERSON
+
+        # With AI labels, a person goes through the review queue; otherwise through all.
+        todo = (
+            [i for i in review if not by_person(i)]
+            if review
+            else [i for i, k in enumerate(keys) if k not in current]
+        )
         return CorpusStatus(
             available=True,
             scan=sample.scan,
             total=len(keys),
             labelled=sum(k in current for k in keys),
-            next_index=next((i for i, k in enumerate(keys) if k not in current), None),
+            next_index=todo[0] if todo else None,
+            review=review,
+            reviewed=sum(by_person(i) for i in review),
             checks=[
                 CheckProgress(
                     check_id=r.check_id,
@@ -169,6 +191,9 @@ def corpus_router(manifest_path: Path) -> APIRouter:
             lines=[ContextLine(number=n, text=t) for n, t in context.lines],
             verdict=label.verdict if label else None,
             note=label.note if label else "",
+            labeller=label.labeller if label else None,
+            ai_verdict=label.ai_verdict if label else None,
+            ai_reason=label.ai_reason if label else "",
         )
 
     @router.put("/labels")

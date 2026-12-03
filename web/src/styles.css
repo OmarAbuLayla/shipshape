@@ -722,3 +722,5 @@ button.concept:hover { border-color: var(--accent); }
   .corpus-nav { margin-left: 0; }
   .corpus-table th:nth-child(3), .corpus-table td:nth-child(3) { display: none; }
 }
+.corpus-ai { display: flex; gap: 10px; align-items: baseline; padding: 10px 12px; border-radius: var(--radius-md); border: 1px dashed var(--line); font-size: 14px; }
+.corpus-ai .chip { flex: none; }

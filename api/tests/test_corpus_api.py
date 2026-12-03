@@ -87,3 +87,28 @@ def test_labelling_saves_and_moves_progress_on(tmp_path: Path) -> None:
     assert client.get("/api/corpus/items/0").json()["verdict"] == "n"
     bad = client.put("/api/corpus/labels", json={"index": 0, "verdict": "maybe"})
     assert bad.status_code == 422
+
+
+def test_after_ai_labelling_a_person_goes_through_the_review_queue(tmp_path: Path) -> None:
+    from shipshape.corpus_label import AIVerdict, Sample, import_ai_labels, load_sample
+
+    manifest = _corpus(tmp_path)
+    sample = load_sample(manifest.parent / "sample.json")
+    assert isinstance(sample, Sample)
+    answers = [
+        AIVerdict(index=0, location_id="id3", verdict="y", reason="leaks subjects"),
+        AIVerdict(index=1, location_id="id30", verdict="i", reason="a demo"),
+    ]
+    import_ai_labels(manifest.parent / "labels.yaml", sample, answers, "0")
+    client = _client(tmp_path, manifest)
+
+    status = client.get("/api/corpus").json()
+    assert status["review"] == [0, 1] and status["reviewed"] == 0
+    assert status["next_index"] == 0
+    item = client.get("/api/corpus/items/1").json()
+    assert (item["labeller"], item["ai_verdict"], item["ai_reason"]) == ("ai", "i", "a demo")
+
+    after = client.put("/api/corpus/labels", json={"index": 0, "verdict": "y"}).json()
+
+    assert (after["reviewed"], after["next_index"]) == (1, 1)
+    assert client.get("/api/corpus/items/0").json()["ai_reason"] == "leaks subjects"

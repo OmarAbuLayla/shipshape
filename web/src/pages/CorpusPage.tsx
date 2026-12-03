@@ -32,42 +32,72 @@ export function CorpusPage() {
       </div>
     );
   }
-  const done = current.labelled === current.total;
+  const reviewing = current.review.length > 0;
+  const done = reviewing ? current.reviewed === current.review.length : current.labelled === current.total;
+  // The places to step through: the review queue after AI labelling, otherwise all of them.
+  const order = reviewing ? current.review : Array.from({ length: current.total }, (_, i) => i);
   return (
     <div className="page corpus-page">
       <p className="eyebrow">Corpus · scan {current.scan}</p>
       <h1>Label findings</h1>
       <p className="muted lead">
-        Is each flagged place a real problem? Your labels stay in <code>local/corpus/labels.yaml</code> and give
-        each check a measured precision.
+        {reviewing
+          ? "An AI labelled every place. Check its doubts and a spot check of the rest: do you agree? "
+          : "Is each flagged place a real problem? "}
+        Your labels stay in <code>local/corpus/labels.yaml</code> and give each check a measured precision.
       </p>
-      <div className="corpus-progress" aria-label={`${current.labelled} of ${current.total} labelled`}>
-        <span style={{ width: `${(100 * current.labelled) / Math.max(current.total, 1)}%` }} />
-      </div>
-      <p className="muted small">
-        {current.labelled} of {current.total} labelled{done ? " — all done." : "."}
-      </p>
+      <Progress
+        done={reviewing ? current.reviewed : current.labelled}
+        total={reviewing ? current.review.length : current.total}
+        what={reviewing ? "checked by you" : "labelled"}
+        finished={done}
+      />
       {index !== null && index < current.total ? (
-        <ItemCard key={index} index={index} onSaved={setLive} go={go} total={current.total} />
+        <ItemCard key={index} index={index} onSaved={setLive} go={go} order={order} />
       ) : (
-        <div className="card empty">Every place in the sample has a label. See the table below, or run <code>shipshape corpus report</code>.</div>
+        <div className="card empty">
+          {reviewing ? "You've checked every place in the review queue." : "Every place in the sample has a label."} See
+          the table below, or run <code>shipshape corpus report</code>.
+        </div>
       )}
       <CheckTable status={current} />
     </div>
   );
 }
 
+function Progress({ done, total, what, finished }: { done: number; total: number; what: string; finished: boolean }) {
+  return (
+    <>
+      <div className="corpus-progress" aria-label={`${done} of ${total} ${what}`}>
+        <span style={{ width: `${(100 * done) / Math.max(total, 1)}%` }} />
+      </div>
+      <p className="muted small">
+        {done} of {total} {what}
+        {finished ? " — all done." : "."}
+      </p>
+    </>
+  );
+}
+
+const VERDICT_NAME: Record<Verdict, string> = Object.fromEntries(VERDICTS.map((v) => [v.key, v.label])) as Record<
+  Verdict,
+  string
+>;
+
 function ItemCard({
   index,
-  total,
+  order,
   onSaved,
   go,
 }: {
   index: number;
-  total: number;
+  order: number[];
   onSaved: (status: CorpusStatus) => void;
   go: (index: number) => void;
 }) {
+  const position = order.indexOf(index);
+  const previous = position > 0 ? order[position - 1] : position < 0 ? order.filter((i) => i < index).pop() : undefined;
+  const following = position >= 0 ? order[position + 1] : order.find((i) => i > index);
   const item = useLoad(() => api.corpusItem(index), [index]);
   const [typed, setTyped] = useState<string | null>(null); // null: keep the saved note
   const note = typed ?? item.data?.note ?? "";
@@ -80,8 +110,9 @@ function ItemCard({
     setSaving(true);
     setError(null);
     try {
-      onSaved(await api.label(index, verdict, note));
-      go(Math.min(index + 1, total));
+      const status = await api.label(index, verdict, note);
+      onSaved(status);
+      go(following ?? status.next_index ?? status.total);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
@@ -103,8 +134,8 @@ function ItemCard({
       if (verdict) {
         event.preventDefault();
         void saveRef.current(verdict.key);
-      } else if (event.key === "ArrowLeft" && index > 0) go(index - 1);
-      else if (event.key === "ArrowRight" && index + 1 < total) go(index + 1);
+      } else if (event.key === "ArrowLeft" && previous !== undefined) go(previous);
+      else if (event.key === "ArrowRight" && following !== undefined) go(following);
       else if (event.key === "/") {
         event.preventDefault();
         noteRef.current?.focus();
@@ -112,7 +143,7 @@ function ItemCard({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [index, total, go]);
+  }, [previous, following, go]);
 
   if (item.error) return <div className="form-error">{item.error}</div>;
   if (!item.data) return <div className="card"><div className="spinner" /></div>;
@@ -129,7 +160,7 @@ function ItemCard({
           {data.category && ` · ${data.category}`}
         </span>
         <span className="muted small corpus-count">
-          {index + 1} / {data.total}
+          {position >= 0 ? `${position + 1} / ${order.length}` : `#${index + 1}`}
         </span>
       </div>
       <h2>{data.title}</h2>
@@ -151,6 +182,12 @@ function ItemCard({
       ) : (
         <p className="muted small">No code to show: this finding is about the project as a whole, or the file is not in the fetched code.</p>
       )}
+      {data.ai_verdict && (
+        <div className="corpus-ai">
+          <span className="chip neutral">AI: {VERDICT_NAME[data.ai_verdict]}</span>
+          <span>{data.ai_reason || "No reason given."}</span>
+        </div>
+      )}
       <input
         ref={noteRef}
         className="input"
@@ -163,7 +200,7 @@ function ItemCard({
         {VERDICTS.map((v) => (
           <button
             key={v.key}
-            className={`btn${data.verdict === v.key ? " primary" : ""}`}
+            className={`btn${data.verdict === v.key && data.labeller === "person" ? " primary" : ""}`}
             disabled={saving}
             onClick={() => void save(v.key)}
           >
@@ -171,10 +208,18 @@ function ItemCard({
           </button>
         ))}
         <span className="corpus-nav">
-          <button className="btn ghost small" disabled={index === 0} onClick={() => go(index - 1)}>
+          <button
+            className="btn ghost small"
+            disabled={previous === undefined}
+            onClick={() => previous !== undefined && go(previous)}
+          >
             ← Back
           </button>
-          <button className="btn ghost small" disabled={index + 1 >= total} onClick={() => go(index + 1)}>
+          <button
+            className="btn ghost small"
+            disabled={following === undefined}
+            onClick={() => following !== undefined && go(following)}
+          >
             Skip →
           </button>
         </span>

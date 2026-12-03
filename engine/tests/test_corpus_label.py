@@ -187,3 +187,55 @@ def test_load_reports_skips_the_summary(tmp_path: Path) -> None:
     (tmp_path / "a.json").write_text(_reports()["a"].model_dump_json(), encoding="utf-8")
 
     assert list(load_reports(tmp_path)) == ["a"]
+
+
+def test_ai_labels_never_replace_a_person_and_are_kept_for_comparison(tmp_path: Path) -> None:
+    from shipshape.corpus_label import AIVerdict, Labeller, agreement, import_ai_labels
+
+    path = tmp_path / "labels.yaml"
+    sample = Sample(scan="v1", items=[_item("a"), _item("b"), _item("c")])
+    save_label(path, Label(project="a", check_id=LEAK, location_id="x", verdict=Verdict.REAL))
+    answers = [
+        AIVerdict(index=0, location_id="x", verdict=Verdict.FALSE_ALARM, reason="r0"),
+        AIVerdict(index=1, location_id="x", verdict=Verdict.INTENDED, reason=" r1 "),
+        AIVerdict(index=2, location_id="wrong", verdict=Verdict.REAL),
+        AIVerdict(index=9, location_id="x", verdict=Verdict.REAL),
+    ]
+
+    assert import_ai_labels(path, sample, answers, "0") == (2, 2)
+
+    labels = load_labels(path)
+    a, b = labels[_item("a").key], labels[_item("b").key]
+    assert (a.labeller, a.verdict, a.ai_verdict) == (
+        Labeller.PERSON,
+        Verdict.REAL,
+        Verdict.FALSE_ALARM,
+    )
+    assert (b.labeller, b.verdict, b.ai_reason) == (Labeller.AI, Verdict.INTENDED, "r1")
+    save_label(path, Label(project="b", check_id=LEAK, location_id="x", verdict=Verdict.INTENDED))
+    labels = load_labels(path)
+    assert labels[_item("b").key].ai_reason == "r1"  # a person's label keeps the AI's
+    assert agreement(labels).compared == 2 and agreement(labels).agreed == 1
+
+
+def test_review_queue_has_every_doubt_and_a_spot_check_of_real_ones() -> None:
+    from shipshape.corpus_label import SPOT_CHECK, Labeller, review_queue
+
+    items = [_item(f"p{n}") for n in range(40)]
+    labels = {}
+    for n, item in enumerate(items):
+        verdict = Verdict.FALSE_ALARM if n % 10 == 0 else Verdict.REAL
+        labels[item.key] = Label(
+            project=item.project,
+            check_id=LEAK,
+            location_id="x",
+            verdict=verdict,
+            labeller=Labeller.AI,
+            ai_verdict=verdict,
+        )
+
+    queue = review_queue(Sample(scan="v1", items=items), labels)
+
+    assert {0, 10, 20, 30} <= set(queue)
+    assert len(queue) == 4 + SPOT_CHECK and queue == sorted(queue)
+    assert review_queue(Sample(scan="v1", items=items), labels) == queue

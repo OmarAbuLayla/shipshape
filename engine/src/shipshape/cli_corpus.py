@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from pydantic import TypeAdapter, ValidationError
 from rich.console import Console
 from rich.table import Table
 
@@ -14,14 +15,19 @@ from shipshape.checks import RULES, default_checks
 from shipshape.checks.ruff import RuffCheck
 from shipshape.corpus import Category, CorpusError, FetchStatus, fetch_all, load_manifest
 from shipshape.corpus_label import (
+    AIVerdict,
+    Labeller,
     PrecisionRow,
+    agreement,
     build_sample,
     extend_sample,
+    import_ai_labels,
     labels_path,
     load_labels,
     load_reports,
     load_sample,
     precision_rows,
+    review_queue,
     sample_path,
     save_sample,
 )
@@ -320,3 +326,40 @@ def report(manifest: ManifestOption = DEFAULT_MANIFEST) -> None:
             row.verdict,
         )
     console.print(table)
+    by_ai = sum(label.labeller is Labeller.AI for label in labels.values())
+    if by_ai:
+        console.print(
+            f"{by_ai} of {len(labels)} labels are the AI's alone; "
+            f"{len(review_queue(drawn, labels))} places are queued for a person to check."
+        )
+    agreed = agreement(labels)
+    if agreed.share is not None:
+        console.print(
+            f"Spot check: a person agreed with the AI on {agreed.agreed} of {agreed.compared} "
+            f"places ({agreed.share:.0%})."
+        )
+
+
+@corpus_app.command("import")
+def import_labels(
+    answers: Annotated[Path, typer.Argument(help="JSON list of AI answers.")],
+    manifest: ManifestOption = DEFAULT_MANIFEST,
+) -> None:
+    """Store an AI labeller's verdicts (index, location_id, verdict, reason) as labels.
+
+    A person's label is never replaced; the AI verdict is kept beside it for comparison.
+    """
+    console = Console()
+    try:
+        drawn = load_sample(sample_path(manifest))
+        if drawn is None:
+            raise CorpusError("no sample yet; run `shipshape corpus sample` first")
+        try:
+            parsed = TypeAdapter(list[AIVerdict]).validate_json(answers.read_bytes())
+        except (OSError, ValidationError) as exc:
+            raise CorpusError(f"cannot read the answers {answers}: {exc}") from exc
+        stored, skipped = import_ai_labels(labels_path(manifest), drawn, parsed, __version__)
+    except CorpusError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    console.print(f"Stored {stored} AI labels; skipped {skipped} that did not match the sample.")

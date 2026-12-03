@@ -339,6 +339,8 @@ export interface CorpusStatus {
   labelled: number;
   next_index: number | null;
   checks: CheckProgress[];
+  review: number[];
+  reviewed: number;
 }
 
 export interface CorpusItem {
@@ -356,4 +358,7 @@ export interface CorpusItem {
   lines: { number: number; text: string }[];
   verdict: Verdict | null;
   note: string;
+  labeller: "person" | "ai" | null;
+  ai_verdict: Verdict | null;
+  ai_reason: string;
 }
