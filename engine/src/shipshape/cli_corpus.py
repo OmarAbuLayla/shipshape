@@ -13,6 +13,18 @@ from shipshape import __version__
 from shipshape.checks import RULES, default_checks
 from shipshape.checks.ruff import RuffCheck
 from shipshape.corpus import Category, CorpusError, FetchStatus, fetch_all, load_manifest
+from shipshape.corpus_label import (
+    PrecisionRow,
+    build_sample,
+    extend_sample,
+    labels_path,
+    load_labels,
+    load_reports,
+    load_sample,
+    precision_rows,
+    sample_path,
+    save_sample,
+)
 from shipshape.corpus_scan import (
     CorpusSummary,
     attention,
@@ -198,3 +210,113 @@ def diff(
         )
     if not (changes.checks or changes.grades):
         console.print("No check or grade changed.")
+
+
+def _latest_scan(manifest: Path) -> str:
+    """The label of the most recent scan next to the manifest."""
+    folders = [p for p in results_dir(manifest, "x").parent.glob("*") if p.is_dir()]
+    if not folders:
+        raise CorpusError("no corpus scan yet; run `shipshape corpus scan` first")
+    return max(
+        folders,
+        key=lambda p: (p / "summary.json").stat().st_mtime if (p / "summary.json").exists() else 0,
+    ).name
+
+
+@corpus_app.command("sample")
+def sample(
+    manifest: ManifestOption = DEFAULT_MANIFEST,
+    scan_label: Annotated[
+        str | None,
+        typer.Option("--scan", help="Scan to sample from (default: the latest)."),
+    ] = None,
+    more: Annotated[
+        str | None,
+        typer.Option("--more", help="Add places of this check to an existing sample."),
+    ] = None,
+    count: Annotated[int, typer.Option("--count", help="How many places --more adds.")] = 30,
+) -> None:
+    """Draw the places to label: up to 10 per check, at most 2 per project.
+
+    The queue is saved as sample.json next to the manifest and is never redrawn; use --more
+    to add places for checks whose first result is borderline.
+    """
+    console = Console()
+    path = sample_path(manifest)
+    try:
+        existing = load_sample(path)
+        if more:
+            if existing is None:
+                raise CorpusError("no sample yet; run `shipshape corpus sample` first")
+            added = extend_sample(
+                existing, load_reports(results_dir(manifest, existing.scan)), more, count
+            )
+            save_sample(existing, path)
+            console.print(f"Added {added} places of {more}; {len(existing.items)} in the queue.")
+            return
+        if existing is not None:
+            console.print(
+                f"A sample of {len(existing.items)} places from scan {existing.scan} exists "
+                f"at {path}. Use --more to add places, or delete the file to start over."
+            )
+            return
+        label = scan_label or _latest_scan(manifest)
+        drawn = build_sample(label, load_reports(results_dir(manifest, label)))
+    except CorpusError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    save_sample(drawn, path)
+    console.print(
+        f"Sampled {len(drawn.items)} places of {len(drawn.available)} checks from scan "
+        f"{drawn.scan} into {path}"
+    )
+
+
+def _percent(value: float | None) -> str:
+    return "" if value is None else f"{value:.0%}"
+
+
+def _interval(row: PrecisionRow) -> str:
+    if row.low is None or row.high is None:
+        return ""
+    return f"{row.low:.0%}-{row.high:.0%}"
+
+
+@corpus_app.command("report")
+def report(manifest: ManifestOption = DEFAULT_MANIFEST) -> None:
+    """Precision per check from the labels so far, with a 95% interval and a verdict.
+
+    Verdicts: keep (precision clearly 70%+), look at (borderline: label 30 to 50 more),
+    fix (below 80%), drop (below 50% even at best), more labels (fewer than 10 decided).
+    ", ask" means many places were intended by the author.
+    """
+    console = Console()
+    try:
+        drawn = load_sample(sample_path(manifest))
+        if drawn is None:
+            raise CorpusError("no sample yet; run `shipshape corpus sample` first")
+        labels = load_labels(labels_path(manifest))
+    except CorpusError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    rows = precision_rows(drawn, labels)
+    table = Table(title=f"Precision from {len(labels)} labels (scan {drawn.scan})")
+    for column in ("Check", "Places", "Labelled", "Real", "False", "Intended", "Unsure"):
+        table.add_column(column, justify="left" if column == "Check" else "right")
+    table.add_column("Precision", justify="right")
+    table.add_column("95% interval", justify="right")
+    table.add_column("Verdict")
+    for row in rows:
+        table.add_row(
+            row.check_id,
+            str(row.available),
+            f"{row.labelled}/{row.sampled}",
+            str(row.real),
+            str(row.false_alarm),
+            str(row.intended),
+            str(row.unsure),
+            _percent(row.precision),
+            _interval(row),
+            row.verdict,
+        )
+    console.print(table)

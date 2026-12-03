@@ -68,3 +68,17 @@ shipshape corpus diff before after     # which checks and grades changed
 ```
 
 The scan prints, per check, how many projects it fires in and how many places, split by category, then grades per category and the checks worth a look before labelling: ones that fire almost everywhere, ones that never fire, and ones that fire in a clean control. Since only code and config files are fetched, `security.env-file-not-ignored` cannot fire on the corpus.
+
+### Labelling and precision
+
+Counting findings says nothing about whether they are right, so a person labels a sample:
+
+```bash
+shipshape corpus sample                          # up to 10 places per check, at most 2 per project
+shipshape corpus sample --more lint.star-import  # 30 more places for a borderline check
+shipshape corpus report                          # precision per check so far
+```
+
+The sample is drawn once, with a fixed seed, from the latest scan and kept as `sample.json` next to the manifest. Each place is labelled real problem (`y`), false alarm (`n`), intended by the author (`i`) or can't tell (`?`); labels go to `labels.yaml`, keyed by project, check and stable location id, so they stay attached to the right place when the engine changes.
+
+The report shows precision (real out of real plus false alarms) with a Wilson 95% interval, which stays honest with only ten labels: ten out of ten still means "at least about 72%". Verdicts: *keep* (interval starts at 70% or higher), *look at* (the interval straddles 80%: label more), *fix* (clearly below 80%), *drop* (below 50% even at best) and *more labels*. ", ask" is added when many places were intended, meaning the finding should read as a question.
