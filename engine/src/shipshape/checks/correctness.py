@@ -64,12 +64,70 @@ def _names_in(node: ast.AST) -> list[str]:
     return []
 
 
+# Strings that are display text, not data keys: plot labels, titles, messages.
+TEXT_KEYWORDS = frozenset({"label", "title", "xlabel", "ylabel", "desc", "help", "name"})
+TEXT_CALLS = frozenset(
+    {
+        "print",
+        "title",
+        "suptitle",
+        "xlabel",
+        "ylabel",
+        "set_title",
+        "set_xlabel",
+        "set_ylabel",
+        "text",
+        "annotate",
+        "legend",
+        "write",
+        "info",
+        "warning",
+    }
+)
+
+
+def _display_strings(tree: ast.AST) -> set[int]:
+    """ids of string constants used as display text (labels, titles, printed messages)."""
+    found: set[int] = set()
+    for call in calls(tree):
+        values: list[ast.AST] = [kw.value for kw in call.keywords if kw.arg in TEXT_KEYWORDS]
+        if last_name(call) in TEXT_CALLS:
+            values += call.args
+        for value in values:
+            found.update(id(n) for n in ast.walk(value) if isinstance(n, ast.Constant))
+    return found
+
+
+def _single_group(tree: ast.AST) -> bool:
+    """True if a group variable is pinned to one value, e.g. ``subject = [1]`` or
+    ``patient_id = 7``: then all samples come from the same subject and none can leak."""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target = node.targets[0]
+        if not isinstance(target, ast.Name):
+            continue
+        words = {_singular(w) for w in split_words(target.id)}
+        if not words & set(GROUP_WORDS):
+            continue
+        value = node.value
+        if isinstance(value, ast.List | ast.Tuple) and len(value.elts) == 1:
+            value = value.elts[0]
+        if isinstance(value, ast.Constant) and isinstance(value.value, int | str):
+            return True
+    return False
+
+
 def group_mentions(tree: ast.AST) -> dict[str, int]:
-    """Map each group word used in identifiers or short strings to its first line."""
+    """Map each group word used in identifiers or short strings to its first line.
+
+    Display text (plot labels, titles, printed messages) does not count.
+    """
     seen: dict[str, int] = {}
+    display = _display_strings(tree)
     for node in ast.walk(tree):
         line = getattr(node, "lineno", None)
-        if not isinstance(line, int):
+        if not isinstance(line, int) or id(node) in display:
             continue
         for name in _names_in(node):
             for word in (_singular(w) for w in split_words(name)):
@@ -244,7 +302,7 @@ class GroupedSplitLeakage(Check):
     def _check(self, source: SourceFile) -> _SplitHit | None:
         assert source.tree is not None
         sites = sample_split_sites(source.tree)
-        if not sites or uses_group_split(source.tree):
+        if not sites or uses_group_split(source.tree) or _single_group(source.tree):
             return None
         mentions = group_mentions(source.tree)
         if not mentions:

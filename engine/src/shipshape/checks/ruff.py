@@ -6,6 +6,7 @@ rule set would bury the important findings, which defeats the teaching purpose.
 
 from __future__ import annotations
 
+import ast
 import json
 import subprocess
 import sys
@@ -158,7 +159,7 @@ class RuffCheck(Check):
                 filename = str(project.root / rel)
                 items += _ruff(["--stdin-filename", filename, "-"], texts[rel])
         findings = self.translate(items, project.root)
-        return without_array_comparisons(findings, project)
+        return refine(findings, project)
 
     @staticmethod
     def translate(items: list[dict[str, object]], root: Path) -> list[Finding]:
@@ -199,6 +200,11 @@ class RuffCheck(Check):
         return findings
 
 
+def refine(findings: list[Finding], project: Project) -> list[Finding]:
+    """Ruff's findings with places Shipshape knows better about left out."""
+    return without_unchanged_defaults(without_array_comparisons(findings, project), project)
+
+
 def without_array_comparisons(findings: list[Finding], project: Project) -> list[Finding]:
     """Leave out ``== None`` places that ``correctness.array-none-comparison`` reports."""
     taken = {
@@ -207,11 +213,127 @@ def without_array_comparisons(findings: list[Finding], project: Project) -> list
         if source.tree is not None and not source.is_notebook
         for line in array_none_comparisons(source.tree)
     }
+    return _drop_places(findings, "E711", taken)
+
+
+MUTATING_METHODS = frozenset(
+    {
+        "append",
+        "extend",
+        "insert",
+        "pop",
+        "remove",
+        "clear",
+        "update",
+        "setdefault",
+        "popitem",
+        "add",
+        "discard",
+        "sort",
+        "reverse",
+    }
+)
+
+
+def without_unchanged_defaults(findings: list[Finding], project: Project) -> list[Finding]:
+    """Leave out mutable defaults the function only reads.
+
+    A shared ``[]`` or ``{}`` default only causes trouble if the function changes it, returns
+    it or stores it (on ``self``, in a container): then one call sees another's data. A
+    default that is only read, iterated or passed on behaves like a constant.
+    """
+    taken = {
+        (source.path, line)
+        for source in project.parsed
+        if source.tree is not None and not source.is_notebook
+        for line in _read_only_defaults(source.tree)
+    }
+    return _drop_places(findings, "B006", taken)
+
+
+def _read_only_defaults(tree: ast.AST) -> list[int]:
+    """Lines of list, dict or set defaults that their function never changes or hands out."""
+    lines = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        arguments = node.args
+        positional = [*arguments.posonlyargs, *arguments.args]
+        pairs = list(
+            zip(
+                positional[len(positional) - len(arguments.defaults) :],
+                arguments.defaults,
+                strict=True,
+            )
+        )
+        pairs += [
+            (a, d) for a, d in zip(arguments.kwonlyargs, arguments.kw_defaults, strict=True) if d
+        ]
+        for argument, default in pairs:
+            if _is_mutable_literal(default) and not _changes_or_escapes(node, argument.arg):
+                lines.append(default.lineno)
+    return lines
+
+
+def _is_mutable_literal(node: ast.AST) -> bool:
+    if isinstance(node, ast.List | ast.Dict | ast.Set):
+        return True
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in {"list", "dict", "set"}
+    )
+
+
+def _is_name(node: ast.AST, name: str) -> bool:
+    return isinstance(node, ast.Name) and node.id == name
+
+
+def _hands_out(value: ast.AST, name: str) -> bool:
+    """``value`` is the object itself (``x``), or holds it directly (``(x, y)``, ``[x]``)."""
+    if isinstance(value, ast.Tuple | ast.List | ast.Set):
+        return any(_hands_out(element, name) for element in value.elts)
+    if isinstance(value, ast.Dict):
+        return any(v is not None and _hands_out(v, name) for v in value.values)
+    return _is_name(value, name)
+
+
+def _changes_or_escapes(function: ast.AST, name: str) -> bool:
+    """True if ``name`` is changed in place or by ``+=``, or the object itself is returned,
+    yielded or stored on an attribute or in a container."""
+    for node in ast.walk(function):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if _is_name(node.func.value, name) and node.func.attr in MUTATING_METHODS:
+                return True
+        elif isinstance(node, ast.Assign | ast.AugAssign | ast.AnnAssign | ast.Delete):
+            targets = node.targets if isinstance(node, ast.Assign | ast.Delete) else [node.target]
+            for target in targets:
+                if isinstance(target, ast.Subscript | ast.Attribute) and _is_name(
+                    target.value, name
+                ):
+                    return True
+                if isinstance(node, ast.AugAssign) and _is_name(target, name):
+                    return True
+            value = getattr(node, "value", None)
+            stored = any(isinstance(t, ast.Attribute | ast.Subscript) for t in targets)
+            if stored and value is not None and _hands_out(value, name):
+                return True
+        elif (
+            isinstance(node, ast.Return | ast.Yield | ast.YieldFrom)
+            and node.value is not None
+            and _hands_out(node.value, name)
+        ):
+            return True
+    return False
+
+
+def _drop_places(findings: list[Finding], code: str, taken: set[tuple[str, int]]) -> list[Finding]:
+    """``findings`` without the places of rule ``code`` listed in ``taken``."""
     if not taken:
         return findings
     kept = []
     for finding in findings:
-        if finding.check_id == RULES["E711"].check_id:
+        if finding.check_id == RULES[code].check_id:
             locations = [
                 loc for loc in finding.locations if (loc.path, loc.start_line) not in taken
             ]
@@ -221,7 +343,7 @@ def without_array_comparisons(findings: list[Finding], project: Project) -> list
                 files = len({loc.path for loc in locations})
                 message = (
                     f"{plural(len(locations), 'place')} in {plural(files, 'file')}. "
-                    f"{RULES['E711'].explanation}"
+                    f"{RULES[code].explanation}"
                 )
                 finding = finding.model_copy(update={"locations": locations, "message": message})
         kept.append(finding)

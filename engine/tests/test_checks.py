@@ -550,3 +550,95 @@ def test_eval_mode_in_another_file_is_not_checked(make_project: MakeProject) -> 
         "evaluate.py": "import torch\n\nwith torch.no_grad():\n    score = model(x)\n",
     }
     assert MissingEvalMode().run(make_project(files)) == []
+
+
+def test_folders_without_init_and_installed_src_packages_are_importable(
+    make_project: MakeProject,
+) -> None:
+    files = {
+        "train.py": "import model.loss\nfrom dataloader.loader import load\n",
+        "model/loss.py": "X = 1\n",
+        "dataloader/loader.py": "def load():\n    return 1\n",
+        "trainer/run.py": "from model.loss import X\n",
+        "pyproject.toml": "[project]\nname = 'pkg'\n",
+        "src/pkg/__init__.py": "",
+        "analysis/backtest.py": "import pkg\n",
+    }
+    assert BrokenLocalImport().run(make_project(files)) == []
+
+
+EVAL_LOOP = (
+    "import torch\n\n"
+    "for x, y in loader:\n"
+    "    opt.zero_grad()\n"
+    "    loss(model(x), y).backward()\n"
+    "    opt.step()\n"
+    "with torch.no_grad():\n"
+    "    score = model(x_val)\n"
+)
+
+
+def test_eval_mode_matters_only_with_mode_dependent_layers(make_project: MakeProject) -> None:
+    lstm = "import torch\n\nmodel = torch.nn.LSTM(8, 16)\n"
+    dropout = "import torch\n\nmodel = torch.nn.Sequential(torch.nn.Dropout(0.2))\n"
+    assert MissingEvalMode().run(make_project({"net.py": lstm, "train.py": EVAL_LOOP})) == []
+    assert len(MissingEvalMode().run(make_project({"net.py": dropout, "train.py": EVAL_LOOP}))) == 1
+
+
+def test_calling_a_helper_that_switches_to_eval_is_fine(make_project: MakeProject) -> None:
+    files = {
+        "net.py": "import torch\n\nmodel = torch.nn.Sequential(torch.nn.Dropout(0.2))\n",
+        "train.py": EVAL_LOOP + "acc = evaluator.accuracy(model, val)\n",
+        "evaluator.py": "def accuracy(model, data):\n    model.eval()\n    return 1.0\n",
+    }
+    assert MissingEvalMode().run(make_project(files)) == []
+
+
+def test_mutable_defaults_that_are_only_read_are_fine(make_project: MakeProject) -> None:
+    code = (
+        "def layers(sizes=[64, 32]):\n"
+        "    return [s * 2 for s in sizes]\n\n\n"
+        "def on_epoch_end(epoch, logs={}):\n"
+        "    print(logs.get('loss'))\n\n\n"
+        "def collect(item, seen=[]):\n"
+        "    seen.append(item)\n"
+        "    return len(seen)\n\n\n"
+        "def log_scores(logs={}):\n"
+        "    logs['acc'] = 1.0\n\n\n"
+        "def store(self, items=[]):\n"
+        "    self.items = items\n"
+    )
+    report = analyze_project(make_project({"m.py": code}))
+    (finding,) = [f for f in report.findings if f.check_id == "lint.mutable-default"]
+    assert [loc.start_line for loc in finding.locations] == [9, 14, 18]
+
+
+def test_prints_count_only_in_modules_other_files_import(make_project: MakeProject) -> None:
+    body = "def run(rows):\n" + "".join(f"    print({n})\n" for n in range(6))
+    alone = {"prepare_data.py": body, "lib/report.py": body}
+    used = alone | {"app.py": "from lib.report import run\n"}
+    vendored = {"3rd Party/lrp.py": body, "app.py": "import lrp\n"}
+
+    assert PrintDebugging().run(make_project(alone)) == []
+    (finding,) = PrintDebugging().run(make_project(used))
+    assert {loc.path for loc in finding.locations} == {"lib/report.py"}
+    assert PrintDebugging().run(make_project(vendored)) == []
+
+
+def test_plot_labels_and_a_single_subject_are_not_groups(make_project: MakeProject) -> None:
+    labelled = (
+        "from sklearn.model_selection import train_test_split\n\n"
+        "X_tr, X_te = train_test_split(X)\n"
+        "plt.scatter(a, b, label='Individual test scores')\n"
+    )
+    one_subject = (
+        "from sklearn.model_selection import train_test_split\n\n"
+        "subject = [1]\n"
+        "for person in subject:\n"
+        "    X = load(person)\n"
+        "X_tr, X_te = train_test_split(X)\n"
+    )
+    many = one_subject.replace("subject = [1]", "subject = [1, 2, 3]")
+    assert GroupedSplitLeakage().run(make_project({"a.py": labelled})) == []
+    assert GroupedSplitLeakage().run(make_project({"a.py": one_subject})) == []
+    assert len(GroupedSplitLeakage().run(make_project({"a.py": many}))) == 1

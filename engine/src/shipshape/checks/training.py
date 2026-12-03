@@ -8,6 +8,7 @@ quietly used to choose the model.
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Iterator
 from typing import ClassVar
 
@@ -18,6 +19,12 @@ from shipshape.project import Project, SourceFile
 
 LOOPS = (ast.For, ast.AsyncFor, ast.While)
 NO_GRAD_CONTEXTS = frozenset({"no_grad", "inference_mode"})
+# Layers whose output depends on train/eval mode, and ways a project pulls in models that
+# contain them without naming them (pretrained networks).
+MODE_DEPENDENT = re.compile(
+    r"dropout|batchnorm|batch_norm|torchvision\.models|timm|transformers|from_pretrained",
+    re.IGNORECASE,
+)
 # Keyword arguments through which a held-out set steers training (early stopping, eval sets).
 SELECTION_KEYWORDS = frozenset(
     {"validation_data", "eval_set", "valid_sets", "evals", "eval_dataset", "early_stopping_data"}
@@ -72,6 +79,19 @@ class MissingZeroGrad(Check):
         return [self.finding(message, locations)]
 
 
+def _eval_helpers(project: Project) -> set[str]:
+    """Names of functions and methods anywhere in the project that call ``.eval()``."""
+    names: set[str] = set()
+    for source in project.parsed:
+        assert source.tree is not None
+        for node in ast.walk(source.tree):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and any(
+                last_name(call) == "eval" and not call.args for call in calls(node)
+            ):
+                names.add(node.name)
+    return names
+
+
 def _switches_mode(tree: ast.AST) -> bool:
     """``model.eval()``, or ``model.train(flag)`` with anything but a literal ``True``."""
     for call in calls(tree):
@@ -115,12 +135,20 @@ class MissingEvalMode(Check):
 
         Files that switch the mode anywhere (``.eval()``, or ``.train(flag)`` with a flag that
         can be False) are left alone, so evaluation helpers whose caller switches the mode are
-        not reported.
+        not reported. So are files that call a function (anywhere in the project) that
+        switches to eval mode, such as ``evaluator.get_accuracy(model)``, and projects with no layer
+        whose output depends on the mode (no dropout, batch norm or pretrained network), where
+        the mode makes no difference.
         """
+        if not any(MODE_DEPENDENT.search(source.text) for source in project.parsed):
+            return []
+        helpers = _eval_helpers(project)
         locations: list[Location] = []
         for source in project.parsed:
             assert source.tree is not None
             if not _calls_named(source.tree, "backward") or _switches_mode(source.tree):
+                continue
+            if any(last_name(call) in helpers for call in calls(source.tree)):
                 continue
             locations += [source.location(b.lineno) for b in _no_grad_blocks(source.tree)]
         if not locations:

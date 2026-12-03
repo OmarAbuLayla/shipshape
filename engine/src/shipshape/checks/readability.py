@@ -17,6 +17,7 @@ from shipshape.astutil import (
     top_level_imports,
 )
 from shipshape.checks.base import Check, plural
+from shipshape.imports import resolve_imports
 from shipshape.models import Dimension, Finding, Location, Severity
 from shipshape.project import Project, SourceFile
 
@@ -98,6 +99,38 @@ def print_calls(tree: ast.AST) -> list[ast.Call]:
     ]
 
 
+# Folders of code copied in from elsewhere: its style is not the author's to fix.
+VENDORED_DIRS = frozenset({"3rdparty", "thirdparty", "vendor", "vendored", "external", "extern"})
+
+
+def _vendored(source: SourceFile) -> bool:
+    return any(
+        part.lower().replace(" ", "").replace("_", "").replace("-", "") in VENDORED_DIRS
+        for part in source.dir_parts
+    )
+
+
+def _imported_elsewhere(project: Project) -> set[str]:
+    """Project files that another project file imports.
+
+    A file named after a pip package that it uses itself (``xgboost.py`` doing ``import
+    xgboost``) is not counted: imports of that name mean the package.
+    """
+    links, _ = resolve_imports(project)
+    targets = {link.target for link in links}
+    for source in project.parsed:
+        if source.path in targets and source.tree is not None:
+            own = {
+                alias.name.split(".")[0]
+                for node in ast.walk(source.tree)
+                if isinstance(node, ast.Import)
+                for alias in node.names
+            }
+            if source.stem in own:
+                targets.discard(source.path)
+    return targets
+
+
 class PrintDebugging(Check):
     """``print`` calls inside modules that other code imports.
 
@@ -112,11 +145,16 @@ class PrintDebugging(Check):
     concept: ClassVar[str] = "Logging instead of printing"
 
     def run(self, project: Project) -> list[Finding]:
-        """Count prints in library modules; scripts and command-line tools may print."""
+        """Count prints in library modules; scripts and command-line tools may print.
+
+        Only modules another project file actually imports count (a stand-alone script
+        prints its results by design), and vendored third-party folders are left out.
+        """
         locations: list[Location] = []
         modules: set[str] = set()
+        imported = _imported_elsewhere(project)
         for source in project.sources:
-            if not is_library_module(source):
+            if not is_library_module(source) or source.path not in imported or _vendored(source):
                 continue
             assert source.tree is not None
             for call in print_calls(source.tree):

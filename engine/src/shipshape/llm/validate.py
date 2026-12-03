@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from shipshape.checks import Check, default_checks
-from shipshape.checks.ruff import RuffCheck, without_array_comparisons
+from shipshape.checks.ruff import RuffCheck, refine
 from shipshape.fingerprints import assign_ids
 from shipshape.llm.context import FindingContext
 from shipshape.llm.gaming import contract_reason, cosmetic_reason
@@ -127,8 +127,8 @@ def _counts(
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(by_path[path], encoding="utf-8")
         isolated = RuffCheck().run(Project(root=root, sources=(), files=()))
-        # Same rules as a full scan: `== None` on a DataFrame counts as the correctness finding.
-        for finding in without_array_comparisons(isolated, project):
+        # Same rules as a full scan (e.g. `== None` on a DataFrame is the correctness finding).
+        for finding in refine(isolated, project):
             counts[finding.check_id] += sum(loc.path in paths for loc in finding.locations)
             if found is not None:
                 found.append(finding)

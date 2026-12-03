@@ -319,15 +319,35 @@ def _folder(path: PurePosixPath) -> str:
 
 
 def _local_modules(project: Project) -> dict[str, list[str]]:
-    """Top-level module name -> folders (``""`` for the root) that hold it as a file or package."""
-    found: dict[str, list[str]] = defaultdict(list)
+    """Top-level module name -> folders (``""`` for the root) that hold it as a file or package.
+
+    Every folder with Python files in it counts as a package of its parent folder, with or
+    without ``__init__.py``: since Python 3.3 such a folder imports as a namespace package.
+    """
+    found: dict[str, set[str]] = defaultdict(set)
     for rel in project.files:
         path = PurePosixPath(rel)
-        if path.suffix == ".py" and path.name != "__init__.py":
-            found[path.stem].append(_folder(path.parent))
-        elif path.name == "__init__.py" and len(path.parts) >= 2:
-            found[path.parent.name].append(_folder(path.parent.parent))
-    return found
+        if path.suffix != ".py":
+            continue
+        if path.name != "__init__.py":
+            found[path.stem].add(_folder(path.parent))
+        for depth in range(1, len(path.parts)):  # each folder above the file
+            folder = PurePosixPath(*path.parts[:depth])
+            found[folder.name].add(_folder(folder.parent))
+    return {name: sorted(folders) for name, folders in found.items()}
+
+
+PACKAGING_FILES = ("pyproject.toml", "setup.py", "setup.cfg")
+
+
+def _installed_layout(project: Project, folders: list[str]) -> bool:
+    """A package kept in a ``src`` folder of a project that can be pip-installed.
+
+    In this "src layout" the code is meant to be installed (``pip install -e .``), after which
+    every script imports it normally.
+    """
+    packaged = any(name in project.files for name in PACKAGING_FILES)
+    return packaged and any(f == "src" or f.endswith("/src") for f in folders)
 
 
 def _declared_names(project: Project) -> set[str]:
@@ -411,6 +431,8 @@ class BrokenLocalImport(Check):
                     continue
                 if parts[-1] == "py" and len(parts) == 2:
                     problem = f"`{raw.module}`: drop the `.py`, it is `import {top}`"
+                elif _installed_layout(project, modules[top]):
+                    continue
                 elif not any(_reachable(folder, importer_dir) for folder in modules[top]):
                     where = ", ".join(f"`{f or '.'}`" for f in sorted(modules[top])[:3])
                     problem = f"`{top}` only exists in {where}"

@@ -236,7 +236,7 @@ CASES = {
     ),
     "missing-eval-mode": Case(
         "correctness.missing-eval-mode",
-        {"train.py": EVAL_MODE},
+        {"train.py": EVAL_MODE, "net.py": "import torch\n\nNET = torch.nn.Dropout(0.1)\n"},
         {
             "dead code": [
                 (
@@ -313,7 +313,7 @@ CASES = {
     ),
     "print-debugging": Case(
         "readability.print-debugging",
-        {"mylib/report.py": PRINTS},
+        {"mylib/report.py": PRINTS, "app.py": "from mylib.report import summarise\n"},
         {
             "alias": [
                 ("mylib/report.py", PRINTS, "say = print\n\n\n" + PRINTS.replace("print(", "say("))
