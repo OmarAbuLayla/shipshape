@@ -46,11 +46,23 @@ from shipshape.mining import (
     GITHUB_QUERIES,
     TOPICS,
     candidates_path,
+    load_run,
     mine_corpus,
     patient,
     run_gh,
     save_run,
     search_github,
+)
+from shipshape.mining_scan import (
+    MINED_CACHE,
+    PER_TOPIC,
+    Outcome,
+    cases_path,
+    load_cases,
+    outcome_table,
+    save_cases,
+    scan_case,
+    select,
 )
 
 DEFAULT_MANIFEST = Path("local/corpus/manifest.yaml")
@@ -450,3 +462,89 @@ def mine(
     )
     for name, reason in run.skipped.items():
         console.print(f"[grey58]skipped {name}: {reason}[/]", highlight=False)
+
+
+OUTCOME_STYLE = {
+    Outcome.CAUGHT: "green",
+    Outcome.MISSED: "red",
+    Outcome.STILL_FLAGGED: "yellow",
+    Outcome.NO_RULE: "grey58",
+    Outcome.FAILED: "grey58",
+}
+
+
+@corpus_app.command("mine-scan")
+def mine_scan(
+    manifest: ManifestOption = DEFAULT_MANIFEST,
+    per_topic: Annotated[
+        int, typer.Option("--per-topic", help="GitHub fixes drawn per topic (seeded).")
+    ] = PER_TOPIC,
+    again: Annotated[
+        bool, typer.Option("--again", help="Scan cases again even if already scanned.")
+    ] = False,
+) -> None:
+    """Scan the code just before and just after each selected fix, and compare.
+
+    Every corpus candidate is taken, plus a seeded, balanced draw of GitHub ones. Each fix is
+    fetched (code and config files only, nothing run) into the corpus cache. Results go to
+    ``mining/cases.json``; cases already scanned with this engine version are kept.
+    """
+    console = Console()
+    try:
+        loaded = load_manifest(manifest)
+        run = load_run(candidates_path(manifest))
+        out = cases_path(manifest)
+        done = {} if again else {c.key: c for c in load_cases(out)}
+    except CorpusError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    chosen = select(run, per_topic)
+    cache = loaded.cache / MINED_CACHE
+    cases = dict(done)
+    for number, candidate in enumerate(chosen, start=1):
+        old = done.get(candidate.key)
+        if old and old.engine_version == __version__ and old.outcome is not Outcome.FAILED:
+            continue
+        case = scan_case(candidate, cache)
+        cases[case.key] = case
+        save_cases(list(cases.values()), out)  # after each case, so a stop loses little
+        style = OUTCOME_STYLE[case.outcome]
+        console.print(
+            f"{number:>3}/{len(chosen)} [{style}]{case.outcome.value:>13}[/]  {case.key}"
+            f"  {case.subject[:60]}",
+            highlight=False,
+        )
+    console.print(f"{len(cases)} cases in {out}. Run `shipshape corpus mine-report` for the table.")
+
+
+@corpus_app.command("mine-report")
+def mine_report(manifest: ManifestOption = DEFAULT_MANIFEST) -> None:
+    """How many mined fixes each topic's checks caught, missed or still flag."""
+    console = Console()
+    try:
+        cases = load_cases(cases_path(manifest))
+    except CorpusError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if not cases:
+        console.print("No cases yet; run `shipshape corpus mine-scan` first.")
+        return
+    table = Table(title="Mined fixes: before and after scans (not yet judged)")
+    table.add_column("Topic")
+    for outcome in Outcome:
+        table.add_column(outcome.value, justify="right", style=OUTCOME_STYLE[outcome])
+    totals = dict.fromkeys(Outcome, 0)
+    for topic, counts in outcome_table(cases).items():
+        if not any(counts.values()):
+            continue
+        table.add_row(topic, *(str(counts[o]) for o in Outcome))
+        for outcome, count in counts.items():
+            totals[outcome] += count
+    table.add_row("all", *(str(totals[o]) for o in Outcome), style="bold")
+    console.print(table)
+    scanned = totals[Outcome.CAUGHT] + totals[Outcome.MISSED] + totals[Outcome.STILL_FLAGGED]
+    console.print(
+        f"Caught {totals[Outcome.CAUGHT]} of {scanned} scanned fixes with a rule;"
+        f" {totals[Outcome.NO_RULE]} more have no rule yet. Not judged yet: only fixes"
+        " judged real will count."
+    )

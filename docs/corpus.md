@@ -96,3 +96,13 @@ shipshape corpus mine --github         # also GitHub's public commit search (nee
 `mine` fetches each project's history up to its pinned commit (commits and trees only, no file contents, nothing run) and keeps commits that change Python code or notebooks and whose message names a topic: leakage, split, seed, eval-mode, zero-grad, test-set, preprocessing or shuffle. Each topic lists the checks meant to catch it; preprocessing and shuffle have none yet, so every real fix of those is a miss and an idea for a rule. Obvious noise is filtered out (memory leaks, string splits, colour normalising), but commit messages stay noisy, so each candidate is judged before it counts. Clean controls are skipped unless `--include-clean` is given, since their fixes are about a library, not an analysis.
 
 The corpus projects' own histories are short (about 1,350 commits across 36 projects), so `--github` adds commits from GitHub's commit search with phrases such as "fix data leakage" or "split by patient". Only public, non-fork Python or notebook repositories count, at most two commits from each, and only commits that modify code. Their changed files come from the API, so nothing is cloned at this step, and authors' names and emails are not kept. Topics are matched in a commit's subject and first paragraph only, since long messages mention leakage or seeds in passing.
+
+```bash
+shipshape corpus mine-scan                  # scan before and after each selected fix
+shipshape corpus mine-scan --per-topic 20   # draw more GitHub fixes per topic
+shipshape corpus mine-report                # caught, missed, still flagged, per topic
+```
+
+`mine-scan` takes every corpus candidate plus a seeded draw of GitHub ones, up to ten per topic and one per repository. Each fix and the commit before it are fetched into `_mined/` in the corpus cache (code and config files only, nothing run) and scanned. Only the places of the topic's checks in the files the fix changed, or about the whole project, count. If any were flagged before and fewer after, the fix was **caught**. If nothing was flagged before, the bug was **missed**. If as many places are flagged after as before, the case is **still flagged**, and a person has to look. Topics with no check yet are **no rule** and are not scanned. Cases are written to `mining/cases.json` after each one, and a rerun skips cases already scanned with this engine version.
+
+None of this says whether a commit really fixed a bug. That is judged separately, and only fixes judged real count toward "caught X of Y".
